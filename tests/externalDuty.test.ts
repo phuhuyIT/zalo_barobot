@@ -35,6 +35,42 @@ const culiSheet = [
   ['01/09/2026', 'Nguyễn Phúc Nhật Quang', 'Nguyễn Trần Quốc Bảo', 'Bùi Thanh Lộc', 'Chờ', 'Nguyễn Kiến Quốc', '-'],
 ];
 
+const multiPostMainSheet = [
+  ['Đơn vị: Tiểu đội 2 - Trung đội 1'],
+  [
+    'Thứ ',
+    'Ngày',
+    'Ca 1 (7h-11h30)',
+    '',
+    '',
+    'Ca 2 (11h30-1h30)',
+    '',
+    'Ca 3 (1h30-18h)',
+    '',
+    '',
+    'Ca 4 (18h-6h)',
+    '',
+    'Đi tuần',
+    'Ghi chú',
+  ],
+  ['', '', '1', '2', '3', '1', '2', '1', '2', '3', '1', '2'],
+  [
+    'Thứ 3',
+    '01/12/2026',
+    'Lê Hoàng Vũ',
+    'Đặng Hoàng Hảo',
+    'Nguyễn Lê Minh Quyền',
+    'Bùi Nguyễn Đăng Khoa',
+    'Chờ',
+    'Lê Hoàng Vũ',
+    'Đặng Hoàng Hảo',
+    'Nguyễn Lê Minh Quyền',
+    'Phạm Hữu Luân',
+    'Đặng Lưu Trung Hiếu',
+    'Phạm Hoàng Phúc',
+  ],
+];
+
 function baseConfig() {
   return {
     partnerLeaderUserId: 'leader_1',
@@ -241,6 +277,109 @@ describe('doi parser and sheet slots', () => {
     });
     expect(prepared.held).toBe(false);
     expect(prepared.includePartner).toBe(false);
+  });
+
+  it('detects Chờ in multi-slot two_row_merged columns while ignoring Đi tuần sub-columns', () => {
+    const read = readShiftColumns(multiPostMainSheet, 'two_row_merged', '01/12/2026');
+    const open = findChoColumns(read.columns);
+    expect(open.map((col) => ({ name: col.name, caNumber: col.caNumber, colIndex: col.colIndex }))).toEqual([
+      { name: 'Ca 2 (11h30-1h30) - 2', caNumber: 2, colIndex: 6 },
+    ]);
+
+    const patrolCho = mainSheet.map((row) => [...row]);
+    patrolCho[3][5] = 'Chờ';
+    const mainRead = readShiftColumns(patrolCho, 'two_row_merged', '02/09/2026');
+    expect(findChoColumns(mainRead.columns).map((col) => col.name)).toEqual(['Ca 3 (11h30 - 13h30)']);
+  });
+
+  it('parses explicit sub-slot commands and keeps ca2 0 clearing', () => {
+    const dash = parseDoiMessage('a2 ca2-2 Lê Hoàng Vũ', config);
+    expect(dash.ok).toBe(true);
+    if (dash.ok) {
+      expect(dash.lines[0]).toMatchObject({ squad: 'main', shiftQuery: 'ca 2-2', names: ['Lê Hoàng Vũ'], cleared: false });
+    }
+
+    const dot = parseDoiMessage('a2 ca2.2 Lê Hoàng Vũ', config);
+    expect(dot.ok).toBe(true);
+    if (dot.ok) {
+      expect(dot.lines[0]).toMatchObject({ squad: 'main', shiftQuery: 'ca 2-2', names: ['Lê Hoàng Vũ'], cleared: false });
+    }
+
+    const slash = parseDoiMessage('a2 ca2/2 0', config);
+    expect(slash.ok).toBe(true);
+    if (slash.ok) {
+      expect(slash.lines[0]).toMatchObject({ squad: 'main', shiftQuery: 'ca 2-2', names: [], cleared: true });
+    }
+
+    const plainClear = parseDoiMessage('a2 ca2 0', config);
+    expect(plainClear.ok).toBe(true);
+    if (plainClear.ok) {
+      expect(plainClear.lines[0]).toMatchObject({ squad: 'main', shiftQuery: 'ca 2', names: [], cleared: true });
+    }
+  });
+
+  it('matches explicit sub-slots and auto-selects a unique Chờ sub-slot', () => {
+    const read = readShiftColumns(multiPostMainSheet, 'two_row_merged', '01/12/2026');
+    const sub2 = matchShiftColumn(read.columns, 'ca 2-2');
+    const sub1 = matchShiftColumn(read.columns, 'ca 2-1');
+    const sub3 = matchShiftColumn(read.columns, 'ca 2-3');
+    expect(sub2.ok && sub2.column.name).toBe('Ca 2 (11h30-1h30) - 2');
+    expect(sub1.ok && sub1.column.name).toBe('Ca 2 (11h30-1h30) - 1');
+    expect(sub3).toEqual({ ok: false, reason: 'none' });
+
+    const autoCho = matchShiftColumn(read.columns, 'ca 2');
+    expect(autoCho.ok && autoCho.column.name).toBe('Ca 2 (11h30-1h30) - 2');
+
+    const twoCho = multiPostMainSheet.map((row) => [...row]);
+    twoCho[3][5] = 'Chờ';
+    const twoChoRead = readShiftColumns(twoCho, 'two_row_merged', '01/12/2026');
+    expect(matchShiftColumn(twoChoRead.columns, 'ca 2')).toEqual({ ok: false, reason: 'many' });
+
+    const bothFilled = multiPostMainSheet.map((row) => [...row]);
+    bothFilled[3][6] = 'Nguyễn Văn A';
+    const filledRead = readShiftColumns(bothFilled, 'two_row_merged', '01/12/2026');
+    expect(matchShiftColumn(filledRead.columns, 'ca 2')).toEqual({ ok: false, reason: 'many' });
+  });
+
+  it('holds multi-slot main schedule while a sub-slot is Chờ, then releases after report', () => {
+    const held = prepareDutyFromRows({
+      squad: 'main',
+      headerStyle: 'two_row_merged',
+      rows: multiPostMainSheet,
+      lookupDate: '01/12/2026',
+      reports: [],
+      partnerChatId: 'partner_chat',
+      isOvernight: false,
+    });
+    expect(held.held).toBe(true);
+    expect(held.holdReason).toContain('Ca 2 (11h30-1h30) - 2');
+
+    const ready = prepareDutyFromRows({
+      squad: 'main',
+      headerStyle: 'two_row_merged',
+      rows: multiPostMainSheet,
+      lookupDate: '01/12/2026',
+      reports: [
+        {
+          date: '01/12/2026',
+          squad: 'main',
+          shiftKey: 'Ca 2 (11h30-1h30) - 2',
+          shiftLabel: 'Ca 2 (11h30-1h30) - 2',
+          names: ['Nguyễn Văn A'],
+          cleared: false,
+          rawMessage: '',
+          messageId: '',
+          senderId: 'leader_1',
+          submittedAt: '',
+        },
+      ],
+      partnerChatId: 'partner_chat',
+      isOvernight: false,
+    });
+    expect(ready.held).toBe(false);
+    const byName = Object.fromEntries((ready.duty?.tasks || []).map((task) => [task.taskName, task.assignee]));
+    expect(byName['Ca 2 (11h30-1h30) - 1']).toBe('Bùi Nguyễn Đăng Khoa');
+    expect(byName['Ca 2 (11h30-1h30) - 2']).toBe('Nguyễn Văn A');
   });
 });
 
@@ -737,6 +876,76 @@ describe('doi command, reminder, and send hold', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('reminds the partner leader for a Chờ sub-slot on the multi-slot main sheet', async () => {
+    const culiForNov30 = [
+      ['Đơn vị: Tiểu đội culi'],
+      ['Ngày', 'Ca 1 (23h - 1h)', 'Ca 2 (1h - 2h15)', 'Ca 3 (2h15 - 3h15)', 'Ca 4 (3h15 - 4h15)', 'Ca 5 (4h15-5h30)', 'Nghỉ trực'],
+      ['30/11/2026', 'Nguyễn Phúc Nhật Quang', 'Nguyễn Trần Quốc Bảo', 'Bùi Thanh Lộc', 'Hồ Nguyễn Thanh Tùng', 'Nguyễn Kiến Quốc', '-'],
+    ];
+    const zalo = new ZaloClient('token');
+    const sendSpy = vi.spyOn(zalo, 'sendMessage').mockResolvedValue({ messageId: 'r_multi', raw: {} });
+    const result = await runExternalDutyReminders(new Date(2026, 10, 30, 17, 0), {
+      zaloClient: zalo,
+      database: mockDb,
+      rowsBySquad: { main: multiPostMainSheet, culi: culiForNov30 },
+    });
+    expect(result.triggered).toBe(true);
+    const notice = String(sendSpy.mock.calls[0][1]);
+    expect(notice).toContain('Ca 2 (11h30-1h30) - 2 ở tiểu đội 2 đang chưa có người trực');
+    expect(notice).toContain('a2 ca2-2 <tên người trực>');
+  });
+
+  it('handles explicit sub-slot, unique Chờ auto-pick, sub-slot confirm, and ambiguous hints in handleDoiCommand', async () => {
+    const zalo = new ZaloClient('token');
+    vi.spyOn(zalo, 'sendMessage').mockResolvedValue({ messageId: 'm_multi', raw: {} });
+    const now = new Date(2026, 10, 30, 15, 0);
+
+    const explicit = await handleDoiCommand(
+      { text: 'a2 ca2-2 Lê Hoàng Vũ', chatId: 'leader_1', senderId: 'leader_1', messageId: 'multi_1' },
+      { now, database: mockDb, zaloClient: zalo, rowsBySquad: { main: multiPostMainSheet }, skipSend: true }
+    );
+    expect(explicit.success).toBe(true);
+    expect(sheetsClient.updateSheetCell).toHaveBeenCalledWith('sheet', 'Tab_Main', 3, 6, 'Lê Hoàng Vũ');
+
+    vi.mocked(sheetsClient.updateSheetCell).mockClear();
+    const autoPick = await handleDoiCommand(
+      { text: 'a2 ca2 Lê Hoàng Vũ', chatId: 'leader_1', senderId: 'leader_1', messageId: 'multi_2' },
+      { now, database: mockDb, zaloClient: zalo, rowsBySquad: { main: multiPostMainSheet }, skipSend: true }
+    );
+    expect(autoPick.success).toBe(true);
+    expect(sheetsClient.updateSheetCell).toHaveBeenCalledWith('sheet', 'Tab_Main', 3, 6, 'Lê Hoàng Vũ');
+
+    vi.mocked(sheetsClient.updateSheetCell).mockClear();
+    const askReplace = await handleDoiCommand(
+      { text: 'a2 ca2-1 Phạm Hữu Luân', chatId: 'leader_1', senderId: 'leader_1', messageId: 'multi_3' },
+      { now, database: mockDb, zaloClient: zalo, rowsBySquad: { main: multiPostMainSheet }, skipSend: true }
+    );
+    expect(askReplace.success).toBe(true);
+    expect(askReplace.reply).toContain('Bạn đổi ca 2-1 a2 từ Bùi Nguyễn Đăng Khoa sang Phạm Hữu Luân phải không');
+    expect(sheetsClient.updateSheetCell).not.toHaveBeenCalled();
+
+    const confirmReplace = await handleDoiCommand(
+      { text: 'đúng', chatId: 'leader_1', senderId: 'leader_1', messageId: 'multi_4' },
+      { now, database: mockDb, zaloClient: zalo, rowsBySquad: { main: multiPostMainSheet }, skipSend: true }
+    );
+    expect(confirmReplace.success).toBe(true);
+    expect(confirmReplace.reply).toContain('Đã đổi ca 2-1 a2 từ Bùi Nguyễn Đăng Khoa sang Phạm Hữu Luân');
+    expect(sheetsClient.updateSheetCell).toHaveBeenCalledWith('sheet', 'Tab_Main', 3, 5, 'Phạm Hữu Luân');
+
+    vi.mocked(sheetsClient.updateSheetCell).mockClear();
+    const bothFilled = multiPostMainSheet.map((row) => [...row]);
+    bothFilled[3][6] = 'Nguyễn Văn A';
+    const ambiguous = await handleDoiCommand(
+      { text: 'a2 ca2 Phạm Hữu Luân', chatId: 'leader_1', senderId: 'leader_1', messageId: 'multi_5' },
+      { now, database: mockDb, zaloClient: zalo, rowsBySquad: { main: bothFilled }, skipSend: true }
+    );
+    expect(ambiguous.success).toBe(false);
+    expect(ambiguous.reply).toContain('có nhiều vị trí');
+    expect(ambiguous.reply).toContain('a2 ca2-1 <tên>');
+    expect(ambiguous.reply).toContain('a2 ca2-2 <tên>');
+    expect(sheetsClient.updateSheetCell).not.toHaveBeenCalled();
   });
 });
 

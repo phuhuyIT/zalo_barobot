@@ -9,7 +9,16 @@ import { ZaloClient, ZaloTextStyle } from '../core/zaloClient';
 import { readSheetTab, updateSheetCell } from '../sheets/sheetsClient';
 import { getVietnamTimeParts } from '../sheets/dateUtils';
 import { getPatrolMembers } from '../patrol/repository';
-import { columnHeaders, findChoColumns, isChoCell, matchShiftColumn, readShiftColumns } from './columns';
+import {
+  columnHeaders,
+  findChoColumns,
+  foldText,
+  isChoCell,
+  matchShiftColumn,
+  readShiftColumns,
+  shiftCommandToken,
+  subSlotFromHeader,
+} from './columns';
 import { parseConfirmWord, parseDoiMessage } from './parser';
 import { dutyDateForSquad, minutesOf, sendTimeForSquad } from './prepare';
 import {
@@ -56,6 +65,10 @@ function canEdit(senderId: string, config: ExternalDutyConfig): boolean {
 
 function squadLabel(squad: ExternalSquad): string {
   return squad === 'main' ? 'Tiểu đội 2' : 'Tiểu đội culi';
+}
+
+function pendingCaDisplay(item: PendingChange): string {
+  return item.subSlot ? `${item.caNumber}-${item.subSlot}` : String(item.caNumber);
 }
 
 /** Câu bot tự viết được gửi nguyên. Lỗi từ Google chỉ còn một câu cố định. */
@@ -123,7 +136,7 @@ async function locatePendingCell(
     const current = column.raw || 'ô trống';
     return {
       ok: false,
-      message: `Ca ${item.caNumber} ${item.alias} trên sheet hiện là "${current}". Chưa ghi đè. Gửi lại lệnh nếu vẫn muốn đổi.`,
+      message: `Ca ${pendingCaDisplay(item)} ${item.alias} trên sheet hiện là "${current}". Chưa ghi đè. Gửi lại lệnh nếu vẫn muốn đổi.`,
     };
   }
   return { ok: true, tabName: read.tabName, rowIndex: read.rowIndex, colIndex: column.colIndex };
@@ -206,12 +219,18 @@ export async function handleDoiCommand(
 
     const matched = matchShiftColumn(columns, line.shiftQuery);
     if (!matched.ok) {
-      const headers = columnHeaders(columns).map((name) => `- ${name}`).join('\n');
-      lines.push(
-        matched.reason === 'many'
-          ? `Ca "${line.shiftQuery}" khớp nhiều cột. Gửi đúng một tên cột:\n${headers}`
-          : `Không thấy ca "${line.shiftQuery}". Các cột ngày ${date}:\n${headers}`
-      );
+      if (matched.reason === 'many') {
+        const alias = line.squad === 'main' ? config.aliasMain : config.aliasCuli;
+        const caNum = Number(foldText(line.shiftQuery).match(/^ca (\d+)/)?.[1] || 0);
+        const sameCa = caNum ? columns.filter((col) => col.caNumber === caNum) : columns;
+        const hints = (sameCa.length > 0 ? sameCa : columns)
+          .map((col) => `- ${col.name} (${alias} ${shiftCommandToken(col)} <tên>)`)
+          .join('\n');
+        lines.push(`Ca "${line.shiftQuery}" có nhiều vị trí. Hãy ghi rõ vị trí:\n${hints}`);
+      } else {
+        const headers = columnHeaders(columns).map((name) => `- ${name}`).join('\n');
+        lines.push(`Không thấy ca "${line.shiftQuery}". Các cột ngày ${date}:\n${headers}`);
+      }
       failed = true;
       continue;
     }
@@ -231,6 +250,7 @@ export async function handleDoiCommand(
         shiftKey: matched.column.name,
         shiftLabel: matched.column.name,
         caNumber: matched.column.caNumber || 0,
+        subSlot: subSlotFromHeader(matched.column) || undefined,
         alias: line.squad === 'main' ? config.aliasMain : config.aliasCuli,
         names: line.names,
         cleared: line.cleared,
@@ -277,7 +297,7 @@ export async function handleDoiCommand(
     savePendingChanges(senderId, chatId, pending, options.database);
     for (const item of pending) {
       const next = item.cleared ? 'ô trống' : item.names.join(', ');
-      lines.push(`Bạn đổi ca ${item.caNumber} ${item.alias} từ ${item.previous} sang ${next} phải không`);
+      lines.push(`Bạn đổi ca ${pendingCaDisplay(item)} ${item.alias} từ ${item.previous} sang ${next} phải không`);
     }
     lines.push('Trả lời đúng hoặc không.');
   } else {
@@ -358,7 +378,7 @@ async function answerPendingChange(
       options.database
     );
     touched.add(item.squad);
-    lines.push(`Đã đổi ca ${item.caNumber} ${item.alias} từ ${item.previous} sang ${cellValue || 'ô trống'}. Đã ghi vào Google Sheet.`);
+    lines.push(`Đã đổi ca ${pendingCaDisplay(item)} ${item.alias} từ ${item.previous} sang ${cellValue || 'ô trống'}. Đã ghi vào Google Sheet.`);
   }
   if (failedItems.length > 0) savePendingChanges(senderId, chatId, failedItems, options.database);
   else clearPendingChanges(senderId, chatId, options.database);
@@ -427,15 +447,14 @@ const ALERT_HIGHLIGHT: string[] = ['b', 'c_db342e'];
 
 function choPrompt(
   squad: ExternalSquad,
-  columnName: string,
-  caNumber: number | null,
+  column: Pick<ShiftColumn, 'name' | 'caNumber' | 'subName'>,
   alias: string
 ): { line: string; ranges: Array<{ start: number; len: number }> } {
   const unit = squad === 'main' ? 'tiểu đội 2' : 'tiểu đội culi';
-  const caWord = caNumber ? `ca${caNumber}` : 'ca';
+  const caWord = shiftCommandToken(column);
   const command = `${alias} ${caWord} <tên người trực>`;
   const segments = [
-    { text: columnName, highlight: true },
+    { text: column.name, highlight: true },
     { text: ' ở ', highlight: false },
     { text: unit, highlight: true },
     { text: ' đang chưa có người trực, bạn hãy xếp người trực bằng câu lệnh: ', highlight: false },
@@ -502,7 +521,7 @@ export async function buildPartnerNotice(
       if (squad === 'main') gateMissing = waiting.length > 0;
       else culiMissing = waiting.length > 0;
       for (const col of waiting) {
-        parts.push(choPrompt(squad, col.name, col.caNumber, alias));
+        parts.push(choPrompt(squad, col, alias));
       }
     } catch (err: unknown) {
       const detail = err instanceof Error ? err.message : String(err);

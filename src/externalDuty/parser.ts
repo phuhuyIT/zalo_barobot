@@ -64,14 +64,16 @@ export function parseDoiMessage(
   for (const rawLine of text.split(/\n+/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    const match = line.match(new RegExp(`^(?:\\/)?(${aliasPattern})\\s+ca\\s*(\\d+)\\b\\s*(.*)$`, 'i'));
+    const match = line.match(
+      new RegExp(`^(?:\\/)?(${aliasPattern})\\s+ca\\s*(\\d+)(?:\\s*[-./]\\s*(\\d+))?\\b\\s*(.*)$`, 'i')
+    );
     if (!match) continue;
     sawAlias = true;
     const squad = squadForAlias(match[1], config);
     if (!squad) {
       return { ok: false, error: `Không rõ tiểu đội "${match[1]}". Dùng ${config.aliasMain} hoặc ${config.aliasCuli}.` };
     }
-    const people = splitPeople(match[3]);
+    const people = splitPeople(match[4]);
     if (!people.cleared && people.names.length === 0) {
       return {
         ok: false,
@@ -86,7 +88,7 @@ export function parseDoiMessage(
     }
     let names = people.names;
     if (!people.cleared && roster.length > 0) {
-      const matched = matchRosterNames(match[3], roster);
+      const matched = matchRosterNames(match[4], roster);
       if (matched.unresolved.length > 0) {
         return { ok: false, error: `Không tìm thấy thành viên: ${matched.unresolved.join(', ')}` };
       }
@@ -106,7 +108,7 @@ export function parseDoiMessage(
     }
     lines.push({
       squad,
-      shiftQuery: `ca ${match[2]}`,
+      shiftQuery: match[3] ? `ca ${match[2]}-${match[3]}` : `ca ${match[2]}`,
       names,
       cleared: people.cleared,
     });

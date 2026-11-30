@@ -22,9 +22,25 @@ export function foldText(value: string): string {
 }
 
 function caNumberFromOwnHeader(header: ColumnHeader): number | null {
-  if (header.parentName) return null;
-  const match = header.name.match(/^ca\s*(\d+)\b/i);
+  const source = header.parentName ?? header.name;
+  const match = source.match(/^ca\s*(\d+)\b/i);
   return match ? Number(match[1]) : null;
+}
+
+/** Trích số vị trí con từ subName (ví dụ "2" hoặc "Vị trí 2"). */
+export function subSlotFromHeader(header: Pick<ColumnHeader, 'subName'>): string | null {
+  if (!header.subName) return null;
+  const trimmed = header.subName.trim();
+  if (/^\d+$/.test(trimmed)) return trimmed;
+  const match = foldText(trimmed).match(/\b(\d+)\b/);
+  return match ? match[1] : null;
+}
+
+/** Tạo token lệnh ca cho vị trí trực (ví dụ "ca2-2" hoặc "ca2"). */
+export function shiftCommandToken(col: Pick<ShiftColumn, 'caNumber' | 'subName'>): string {
+  if (!col.caNumber) return 'ca';
+  const sub = subSlotFromHeader(col);
+  return sub ? `ca${col.caNumber}-${sub}` : `ca${col.caNumber}`;
 }
 
 export function readShiftColumns(
@@ -95,14 +111,27 @@ export function matchShiftColumn(
   query: string
 ): { ok: true; column: ShiftColumn } | { ok: false; reason: 'none' | 'many' } {
   const canon = foldText(query);
+  const caSubMatch = canon.match(/^ca (\d+) (\d+)$/);
   const caMatch = canon.match(/^ca (\d+)$/);
   const patrol = /\btuan\b/.test(canon) && /\bca \d+\b/.test(canon);
   const caToken = canon.match(/\bca (\d+)\b/);
 
   let hits: ShiftColumn[];
-  if (caMatch) {
+  if (caSubMatch) {
+    const n = Number(caSubMatch[1]);
+    const sub = caSubMatch[2];
+    const byCa = columns.filter((col) => col.caNumber === n);
+    const exactSub = byCa.filter((col) => col.subName !== undefined && foldText(col.subName) === sub);
+    hits = exactSub.length > 0 ? exactSub : byCa.filter((col) => subSlotFromHeader(col) === sub);
+  } else if (caMatch) {
     const n = Number(caMatch[1]);
-    hits = columns.filter((col) => col.caNumber === n);
+    const byCa = columns.filter((col) => col.caNumber === n);
+    if (byCa.length > 1) {
+      const choHits = byCa.filter((col) => isChoCell(col.raw));
+      hits = choHits.length === 1 ? choHits : byCa;
+    } else {
+      hits = byCa;
+    }
   } else if (patrol && caToken) {
     const n = Number(caToken[1]);
     hits = columns.filter((col) => {

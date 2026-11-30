@@ -372,6 +372,7 @@ export interface PendingChange {
   shiftKey: string;
   shiftLabel: string;
   caNumber: number;
+  subSlot?: string;
   alias: string;
   names: string[];
   cleared: boolean;
