@@ -72,7 +72,7 @@ function pickMessage(body: Record<string, unknown>): {
   };
 }
 
-const COMMAND_IN_TEXT = /\/(?:tasks|task|nhac|lienket|dong|huy)\b/i;
+const COMMAND_IN_TEXT = /\/(?:tasks|suatask|task|nhac|lienket|engine|dong|huy|quet)\b/i;
 
 function findCommandString(value: unknown, depth = 0): string {
   if (depth > 6) return '';
@@ -136,8 +136,8 @@ export function extractWebhookInbound(rawBody: unknown): WebhookInbound | null {
 
   const text = asString(message.text).trim();
   const caption = asString(message.caption).trim();
-  const recovered = findCommandString(message) || findCommandString(body);
-  const commandText = (text || caption || recovered).trim();
+  const direct = text || caption;
+  const commandText = (direct || findCommandString(message) || findCommandString(body)).trim();
 
   const chatType = asString((chat && (chat.chat_type || chat.type)) || '').trim().toUpperCase();
   const explicitChatId = asString(

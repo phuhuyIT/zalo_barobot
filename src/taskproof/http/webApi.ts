@@ -24,7 +24,8 @@ import {
 import { listRecentTasks } from '../records/tasks';
 import { getTaskByExactShortCode } from '../commands/shortCode';
 import { kickTaskCompletionReport } from '../records/report';
-import { postEnsureListening, postMaybeStop, postRefreshMembers } from './workerClient';
+import { SIFT_FALLBACK_NOTE } from '../engineMode';
+import { postEnsureListening, postEngineMode, postMaybeStop, postRefreshMembers } from './workerClient';
 
 export const taskproofWebRouter = Router();
 taskproofWebRouter.use(rejectCrossOriginWrite);
@@ -46,12 +47,9 @@ function parseExcludeUids(raw: unknown): string[] {
 const NUMBER_LIMITS: Partial<Record<TaskproofSettingKey, { min: number; max: number }>> = {
   default_required_count: { min: 1, max: 100 },
   default_deadline_offset_ms: { min: 60_000, max: 7 * 24 * 60 * 60 * 1000 },
-  deadline_check_interval_ms: { min: 15_000, max: 60 * 60 * 1000 },
   reminder_interval_ms: { min: 60_000, max: 24 * 60 * 60 * 1000 },
   max_auto_reminders: { min: 0, max: 20 },
-  report_poll_interval_ms: { min: 15_000, max: 60 * 60 * 1000 },
   qr_login_timeout_ms: { min: 15_000, max: 300_000 },
-  member_cache_max_age_ms: { min: 60_000, max: 30 * 24 * 60 * 60 * 1000 },
   max_mentions_per_message: { min: 1, max: 20 },
   max_reminder_text_len: { min: 50, max: 4000 },
   task_stale_after_ms: { min: 60 * 60 * 1000, max: 30 * 24 * 60 * 60 * 1000 },
@@ -90,11 +88,13 @@ taskproofWebRouter.put('/api/taskproof/settings', (req: Request, res: Response) 
   try {
     const body = (req.body || {}) as Record<string, unknown>;
     const db = getDatabase();
-    for (const [rawKey, rawValue] of Object.entries(body)) {
-      if (!TASKPROOF_UI_SETTING_KEYS.includes(rawKey as TaskproofSettingKey)) continue;
-      const key = rawKey as TaskproofSettingKey;
-      setTaskproofSetting(key, coerceUiSetting(key, rawValue) as never, db);
-    }
+    db.transaction(() => {
+      for (const [rawKey, rawValue] of Object.entries(body)) {
+        if (!TASKPROOF_UI_SETTING_KEYS.includes(rawKey as TaskproofSettingKey)) continue;
+        const key = rawKey as TaskproofSettingKey;
+        setTaskproofSetting(key, coerceUiSetting(key, rawValue) as never, db);
+      }
+    })();
     const all = getAllTaskproofSettings(db);
     const settings: Partial<TaskproofSettings> = {};
     for (const key of TASKPROOF_UI_SETTING_KEYS) {
@@ -206,6 +206,46 @@ taskproofWebRouter.post('/api/taskproof/tasks/:shortCode/huy', (req: Request, re
   }
 });
 
+function engineNotice(mode: string): string {
+  return mode === 'sift' ? SIFT_FALLBACK_NOTE : '';
+}
+
+taskproofWebRouter.get('/api/taskproof/engine', (_req: Request, res: Response) => {
+  try {
+    const stored = getTaskproofSetting('taskproof_engine');
+    const mode = stored === 'sift' ? 'sift' : 'hybrid';
+    res.json({ mode, notice: engineNotice(mode) });
+  } catch (error: unknown) {
+    handleRouteError(res, error);
+  }
+});
+
+taskproofWebRouter.post('/api/taskproof/engine', async (req: Request, res: Response) => {
+  try {
+    const mode = req.body?.mode;
+    if (mode !== 'hybrid' && mode !== 'sift') {
+      res.status(400).json({ success: false, error: 'mode must be hybrid or sift' });
+      return;
+    }
+    setTaskproofSetting('taskproof_engine', mode);
+    const notice = engineNotice(mode);
+    try {
+      const result = await postEngineMode(mode);
+      if (result.status >= 400) {
+        const workerError = typeof result.json.error === 'string' ? result.json.error : 'worker unavailable';
+        res.json({ success: true, mode, notice, worker_error: workerError });
+        return;
+      }
+      res.json({ success: true, mode, notice, worker: result.json });
+    } catch (err: unknown) {
+      const workerError = err instanceof Error ? err.message : String(err);
+      res.json({ success: true, mode, notice, worker_error: workerError });
+    }
+  } catch (error: unknown) {
+    handleRouteError(res, error);
+  }
+});
+
 taskproofWebRouter.post('/api/taskproof/wake-worker', async (_req: Request, res: Response) => {
   try {
     const result = await postEnsureListening();
@@ -258,7 +298,7 @@ taskproofWebRouter.get('/api/taskproof', (_req: Request, res: Response) => {
       maps: listGroupMaps(),
       members: listTaskproofMembers(),
       tasks: listRecentTasks(),
-      default_required_count: getTaskproofSetting('default_required_count'),
+      default_required_count: all.default_required_count,
     });
   } catch (error: unknown) {
     handleRouteError(res, error);

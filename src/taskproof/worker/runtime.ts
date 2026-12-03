@@ -47,7 +47,8 @@ import {
   ReminderKind,
 } from './reminders';
 import { ingestProofImage, ProofIngestDeps, ProofIngestResult } from './proofIngest';
-import { ScoreImagePair } from './imageMatch';
+import { clearAllHybridTimers, releaseIdleHybridState } from './hybridIngest';
+import { ScoreImagePair, setSiftArmed, stopImageMatcher, warmImageMatcher } from './imageMatch';
 import { scanGroupHistoryForTask } from './scanHistory';
 import { loadSession, saveSession, ZcaCredentials } from './session';
 import { createZcaLoginPort, ZcaInboundMessage, ZcaLoginPort } from './zcaAdapter';
@@ -188,13 +189,12 @@ export class WorkerRuntime {
   private cancelDeadlineTimer: (() => void) | null = null;
   private messageLoopStarted = false;
   private readonly scanInFlight = new Set<string>();
+  private readonly refreshInFlight = new Set<string>();
   private readonly knownBotUids = new Map<string, string[]>();
   private listenLock: Promise<void> = Promise.resolve();
   private deadlineTickInFlight = false;
   private ingestActive = 0;
   private readonly ingestPending: Array<() => Promise<void>> = [];
-  /** Một ảnh một lúc, kể cả /quet. Hai process SIFT chồng nhau khoảng 500MB. */
-  private static readonly MAX_INGEST = 1;
 
   constructor(deps: WorkerRuntimeDeps = {}) {
     this.deps = {
@@ -270,6 +270,23 @@ export class WorkerRuntime {
       open_task_count: this.countOpenLinkedTasks(),
       pending_link: this.hasPendingLink(),
     };
+  }
+
+  /**
+   * Process 1 đã ghi taskproof_engine. Worker chỉ bật hoặc tắt SIFT.
+   */
+  async applyEngineMode(): Promise<{ mode: 'hybrid' | 'sift' }> {
+    const db = this.db();
+    if (!db) throw new Error('taskproof database is not ready');
+    const mode = getTaskproofSetting('taskproof_engine', db) === 'sift' ? 'sift' : 'hybrid';
+    if (mode === 'sift') {
+      setSiftArmed(true);
+      await warmImageMatcher();
+    } else {
+      setSiftArmed(false);
+      await stopImageMatcher();
+    }
+    return { mode };
   }
 
   /**
@@ -415,6 +432,26 @@ export class WorkerRuntime {
     });
   }
 
+  /** Dừng toàn bộ listener và timer khi worker tắt. */
+  shutdown(): void {
+    this.clearPendingTimer();
+    this.pendingLink = null;
+    this.stopDeadlineTimer();
+    clearAllHybridTimers();
+    try {
+      this.deps.loginPort.stopMessageLoop?.();
+    } catch {
+      // best-effort
+    }
+    try {
+      this.deps.loginPort.logout?.();
+    } catch {
+      // best-effort
+    }
+    this.loggedIn = false;
+    this.messageLoopStarted = false;
+  }
+
   private clearPendingTimer(): void {
     this.cancelPendingTimer?.();
     this.cancelPendingTimer = null;
@@ -504,6 +541,7 @@ export class WorkerRuntime {
       if (flipped > 0) {
         console.log(`[TaskProofWorker] ${flipped} task quá hạn → overdue (không đóng).`);
       }
+      releaseIdleHybridState(db);
 
       const due = listDueAutoReminders(db, now, {
         maxAutoReminders: getTaskproofSetting('max_auto_reminders', db),
@@ -538,13 +576,18 @@ export class WorkerRuntime {
     job?: Promise<ProofIngestResult>;
   } {
     const db = this.db();
-    const excludeUids = db ? getTaskproofExcludeUids(db) : undefined;
+    const excludeUids =
+      db && msg.uidFrom && msg.uidFrom !== '0' ? getTaskproofExcludeUids(db) : undefined;
     const isExcluded = Boolean(
       msg.uidFrom === '0' || (excludeUids && msg.uidFrom && excludeUids.has(msg.uidFrom))
     );
 
-    if (db && msg.isGroup && msg.uidFrom && !isExcluded && isMappedZcaGroup(db, msg.threadId)) {
-      observeMember(db, msg.threadId, msg.uidFrom, msg.displayName, this.deps.now());
+    let groupMapped: boolean | null = null;
+    if (db && msg.isGroup && msg.uidFrom && !isExcluded) {
+      groupMapped = isMappedZcaGroup(db, msg.threadId);
+      if (groupMapped) {
+        observeMember(db, msg.threadId, msg.uidFrom, msg.displayName, this.deps.now());
+      }
     }
 
     let linked = false;
@@ -575,7 +618,7 @@ export class WorkerRuntime {
       return { linked, proof: false };
     }
 
-    const score = Boolean(db && shouldScoreZcaGroup(db, msg.threadId));
+    const score = groupMapped === false ? false : Boolean(db && shouldScoreZcaGroup(db, msg.threadId));
     if (!score) {
       console.log(
         `[TaskProofWorker] Bỏ ảnh — nhóm chưa liên kết hoặc không có task mở: ${msg.threadId}`
@@ -605,8 +648,15 @@ export class WorkerRuntime {
     });
   }
 
+  /** SIFT một ảnh một lúc (~500MB/process). Hybrid gọi Gemini, tối đa 2. */
+  private ingestLimit(): number {
+    const db = this.db();
+    if (!db) return 1;
+    return getTaskproofSetting('taskproof_engine', db) === 'hybrid' ? 2 : 1;
+  }
+
   private pumpIngest(): void {
-    while (this.ingestActive < WorkerRuntime.MAX_INGEST && this.ingestPending.length > 0) {
+    while (this.ingestActive < this.ingestLimit() && this.ingestPending.length > 0) {
       const next = this.ingestPending.shift();
       if (!next) return;
       this.ingestActive += 1;
@@ -626,6 +676,16 @@ export class WorkerRuntime {
       proofDir: this.deps.getProofDir(),
       kickReport: this.deps.kickReport,
       excludeUids: getTaskproofExcludeUids(db),
+      sendGroupMention: async (zcaGroupId, uid, displayName, text) => {
+        const send = this.deps.loginPort.sendGroupMessage;
+        if (!send) return;
+        const name = (displayName || uid).trim() || uid;
+        const mention = `@${name}`;
+        await send(zcaGroupId, {
+          msg: `${mention} ${text}`,
+          mentions: [{ uid, pos: 0, len: mention.length }],
+        });
+      },
     };
   }
 
@@ -677,11 +737,6 @@ export class WorkerRuntime {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[TaskProofWorker] Không ghi được zca_own_uid:', msg);
     }
-  }
-
-  shouldScoreGroup(zcaGroupId: string): boolean {
-    const db = this.db();
-    return Boolean(db && shouldScoreZcaGroup(db, zcaGroupId));
   }
 
   /**
@@ -739,23 +794,28 @@ export class WorkerRuntime {
     }
     this.scanInFlight.add(taskId);
     void this.scanHistory(taskId, count, replyChatId)
-      .catch((err: unknown) => {
+      .catch(async (err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         console.error('[TaskProofWorker] /quet lỗi:', msg);
         const chatId = replyChatId.trim();
         if (!chatId) return;
-        return this.deps.postScanResult({
-          reply_chat_id: chatId,
-          short_code: prepared.shortCode || '',
-          count,
-          scanned: 0,
-          recorded: 0,
-          skipped: 0,
-          discarded: 0,
-          closed: false,
-          truncated: false,
-          error: msg,
-        });
+        try {
+          await this.deps.postScanResult({
+            reply_chat_id: chatId,
+            short_code: prepared.shortCode || '',
+            count,
+            scanned: 0,
+            recorded: 0,
+            skipped: 0,
+            discarded: 0,
+            closed: false,
+            truncated: false,
+            error: msg,
+          });
+        } catch (notifyErr: unknown) {
+          const notifyMsg = notifyErr instanceof Error ? notifyErr.message : String(notifyErr);
+          console.warn('[TaskProofWorker] scan-result fallback lỗi:', notifyMsg);
+        }
       })
       .finally(() => {
         this.scanInFlight.delete(taskId);
@@ -797,8 +857,8 @@ export class WorkerRuntime {
       return failed;
     }
 
-    let messages: ZcaInboundMessage[] = [];
-    let more = 0;
+    let messages: ZcaInboundMessage[];
+    let more: number;
     try {
       const page = await this.deps.loginPort.getGroupChatHistory?.(prepared.task.zca_group_id, fetchCount);
       messages = page?.messages || [];
@@ -1045,9 +1105,14 @@ export class WorkerRuntime {
       extra: [...getTaskproofSetting('remind_exclude_uids', db), ...seenBots],
     });
     const cacheAvailable = members.some((member) => member.user_id && !exclude.has(member.user_id));
+    const hybrid = getTaskproofSetting('taskproof_engine', db) === 'hybrid';
     const submitted = (
       db
-        .prepare(`SELECT uid_from FROM submissions WHERE task_id = ?`)
+        .prepare(
+          hybrid
+            ? `SELECT uid_from FROM task_member_progress WHERE task_id = ? AND is_completed = 1`
+            : `SELECT uid_from FROM submissions WHERE task_id = ?`
+        )
         .all(task.id) as Array<{ uid_from: string }>
     ).map((row) => row.uid_from);
 
@@ -1158,16 +1223,22 @@ export class WorkerRuntime {
     if (!db || !this.loggedIn) return;
     const groups = listLinkedOpenZcaGroups(db);
     for (const zcaGroupId of groups) {
+      if (this.refreshInFlight.has(zcaGroupId)) continue;
+      this.refreshInFlight.add(zcaGroupId);
       void refreshMemberCache({
         db,
         port: this.deps.loginPort,
         zcaGroupId,
         now: this.deps.now(),
         forceRefresh: false,
-      }).catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn(`[TaskProofWorker] Refresh cache ${zcaGroupId} lỗi:`, msg);
-      });
+      })
+        .catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`[TaskProofWorker] Refresh cache ${zcaGroupId} lỗi:`, msg);
+        })
+        .finally(() => {
+          this.refreshInFlight.delete(zcaGroupId);
+        });
     }
   }
 
@@ -1265,8 +1336,4 @@ let singleton: WorkerRuntime | null = null;
 export function getWorkerRuntime(): WorkerRuntime {
   if (!singleton) singleton = new WorkerRuntime();
   return singleton;
-}
-
-export function setWorkerRuntimeForTests(runtime: WorkerRuntime | null): void {
-  singleton = runtime;
 }

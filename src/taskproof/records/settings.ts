@@ -16,7 +16,6 @@ export interface TaskproofSettings {
   deadline_check_interval_ms: number;
   reminder_interval_ms: number;
   max_auto_reminders: number;
-  report_poll_interval_ms: number;
   qr_login_timeout_ms: number;
   member_cache_max_age_ms: number;
   max_mentions_per_message: number;
@@ -30,6 +29,8 @@ export interface TaskproofSettings {
   /** UID zca của admin trong nhóm. Ảnh mẫu lúc /task được tính là minh chứng của uid này. */
   admin_zca_uid: string;
   remind_exclude_uids: string[];
+  /** hybrid | sift. Không nằm trên form settings. */
+  taskproof_engine: 'hybrid' | 'sift';
 }
 
 export type TaskproofSettingKey = keyof TaskproofSettings;
@@ -40,7 +41,6 @@ export const TASKPROOF_SETTING_DEFAULTS: TaskproofSettings = {
   deadline_check_interval_ms: 60_000,
   reminder_interval_ms: 3_600_000,
   max_auto_reminders: 3,
-  report_poll_interval_ms: 60_000,
   qr_login_timeout_ms: 90_000,
   member_cache_max_age_ms: 86_400_000,
   max_mentions_per_message: 8,
@@ -53,27 +53,37 @@ export const TASKPROOF_SETTING_DEFAULTS: TaskproofSettings = {
   zca_own_uid: '',
   admin_zca_uid: '',
   remind_exclude_uids: [],
+  taskproof_engine: 'hybrid',
 };
 
 export function getTaskproofExcludeUids(database?: Database.Database): Set<string> {
-  const zcaOwn = database
-    ? getTaskproofSetting('zca_own_uid', database)
-    : getTaskproofSetting('zca_own_uid');
-  const officialBot = database
-    ? getTaskproofSetting('official_bot_uid', database)
-    : getTaskproofSetting('official_bot_uid');
-  const remindExclude = database
-    ? getTaskproofSetting('remind_exclude_uids', database)
-    : getTaskproofSetting('remind_exclude_uids');
-
   const out = new Set<string>();
-  if (zcaOwn?.trim()) out.add(zcaOwn.trim());
-  if (officialBot?.trim()) out.add(officialBot.trim());
-  if (Array.isArray(remindExclude)) {
-    for (const id of remindExclude) {
-      const s = (id || '').trim();
-      if (s) out.add(s);
+  try {
+    const rows = dbOf(database)
+      .prepare(
+        `SELECT key, value_json FROM taskproof_settings
+         WHERE key IN ('zca_own_uid', 'official_bot_uid', 'remind_exclude_uids')`
+      )
+      .all() as Array<{ key: string; value_json: string }>;
+    for (const row of rows) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(row.value_json);
+      } catch {
+        continue;
+      }
+      if (row.key === 'zca_own_uid' || row.key === 'official_bot_uid') {
+        const s = typeof parsed === 'string' ? parsed.trim() : '';
+        if (s) out.add(s);
+      } else if (row.key === 'remind_exclude_uids' && Array.isArray(parsed)) {
+        for (const id of parsed) {
+          const s = String(id || '').trim();
+          if (s) out.add(s);
+        }
+      }
     }
+  } catch {
+    // bảng chưa có — trả Set rỗng
   }
   return out;
 }
@@ -127,6 +137,9 @@ function coerceSetting<K extends TaskproofSettingKey>(
     return fallback;
   }
   if (typeof parsed === 'string') {
+    if (key === 'taskproof_engine') {
+      return (parsed.trim() === 'sift' ? 'sift' : 'hybrid') as TaskproofSettings[K];
+    }
     return parsed.trim() as TaskproofSettings[K];
   }
   return parsed as TaskproofSettings[K];
@@ -197,40 +210,43 @@ export function setTaskproofSetting<K extends TaskproofSettingKey>(
  */
 export function seedTaskproofSettings(database: Database.Database): void {
   const now = Date.now();
-  const insert = database.prepare(
-    `INSERT OR IGNORE INTO taskproof_settings (key, value_json, updated_at)
-     VALUES (?, ?, ?)`
-  );
+  database.transaction(() => {
+    const insert = database.prepare(
+      `INSERT OR IGNORE INTO taskproof_settings (key, value_json, updated_at)
+       VALUES (?, ?, ?)`
+    );
 
-  for (const [key, value] of Object.entries(TASKPROOF_SETTING_DEFAULTS)) {
-    insert.run(key, JSON.stringify(value), now);
-  }
-
-  // One-shot: seed cũ = 1 → 12. Sau khi đã migrate, admin đặt 1 thì giữ nguyên.
-  const migrated = database
-    .prepare(`SELECT value_json FROM taskproof_settings WHERE key = ?`)
-    .get('_migrated_required_count_1_to_12') as { value_json: string } | undefined;
-  if (!migrated) {
-    if (getTaskproofSetting('default_required_count', database) === 1) {
-      setTaskproofSetting('default_required_count', 12, database);
+    for (const [key, value] of Object.entries(TASKPROOF_SETTING_DEFAULTS)) {
+      insert.run(key, JSON.stringify(value), now);
     }
-    database
-      .prepare(
-        `INSERT INTO taskproof_settings (key, value_json, updated_at)
-         VALUES ('_migrated_required_count_1_to_12', 'true', ?)`
-      )
-      .run(now);
-  }
 
-  const currentAdmin = getTaskproofSetting('admin_official_chat_id', database);
-  if (!currentAdmin) {
-    try {
-      const admin = getRecipient('admin', database);
-      if (admin?.chat_id) {
-        setTaskproofSetting('admin_official_chat_id', admin.chat_id, database);
+    // One-shot: seed cũ = 1 → 12. Sau khi đã migrate, admin đặt 1 thì giữ nguyên.
+    const migrated = database
+      .prepare(`SELECT value_json FROM taskproof_settings WHERE key = ?`)
+      .get('_migrated_required_count_1_to_12') as { value_json: string } | undefined;
+    if (!migrated) {
+      if (getTaskproofSetting('default_required_count', database) === 1) {
+        setTaskproofSetting('default_required_count', 12, database);
       }
-    } catch {
-      // recipients chưa sẵn sàng — để trống
+      database
+        .prepare(
+          `INSERT INTO taskproof_settings (key, value_json, updated_at)
+           VALUES ('_migrated_required_count_1_to_12', 'true', ?)`
+        )
+        .run(now);
     }
-  }
+
+    const currentAdmin = (getTaskproofSetting('admin_official_chat_id', database) || '').trim();
+    if (!currentAdmin || currentAdmin === 'your_admin_chat_id') {
+      try {
+        const admin = getRecipient('admin', database);
+        const chatId = (admin?.chat_id || '').trim();
+        if (chatId && chatId !== 'your_admin_chat_id') {
+          setTaskproofSetting('admin_official_chat_id', chatId, database);
+        }
+      } catch {
+        // recipients chưa sẵn sàng — để trống
+      }
+    }
+  })();
 }

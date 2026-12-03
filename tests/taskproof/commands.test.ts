@@ -22,13 +22,15 @@ import {
   parseDeadlineToUtcMs,
   parseTaskproofCommand,
   redactSecrets,
-  SAMPLE_ASK_REPLY,
+  ACTIONS_ASK_REPLY,
   SAMPLE_CAPTION_FALLBACK,
   TASK_NOT_FACEBOOK,
   TASK_USAGE,
 } from '../../src/taskproof/commands';
 import { WebhookInbound } from '../../src/taskproof/commands/types';
 import { setTaskproofSetting } from '../../src/taskproof/records/settings';
+import { memberProofGuide } from '../../src/taskproof/actionParser';
+import { sampleAskReply } from '../../src/taskproof/sampleCaption';
 
 const SAMPLE_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -616,7 +618,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
       expect(sendMessage).toHaveBeenCalledTimes(2);
       expect(sendMessage.mock.calls[0][0]).toBe('group_task');
       expect(sendMessage.mock.calls[0][1]).toBe(
-        'https://example.com/post\nCác đồng chí thực hiện nhé!'
+        `https://example.com/post\nCác đồng chí thực hiện nhé!\n${memberProofGuide(['like'])}`
       );
       expect(sendMessage.mock.calls[1][0]).toBe(ADMIN);
       expect(sendMessage.mock.calls[1][1]).toContain('Đã tạo task ABC123');
@@ -800,8 +802,29 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
         downloadSampleImage: async () => SAMPLE_PNG,
       };
       await handleTaskproofCommand(adminMessage(`/task ${fb}`), deps);
-      expect(sendMessage.mock.calls[0][1]).toBe(SAMPLE_ASK_REPLY);
+      expect(sendMessage.mock.calls[0][1]).toBe(ACTIONS_ASK_REPLY);
       expect(insertTask).not.toHaveBeenCalled();
+
+      sendMessage.mockClear();
+      await handleTaskproofCommand(
+        inboundFrom({
+          event_name: 'message.image.received',
+          message: {
+            text: '',
+            photo: 'https://cdn.example/too-soon.png',
+            chat: { id: ADMIN, chat_type: 'PRIVATE' },
+            from: { id: ADMIN },
+            message_id: 'img0',
+          },
+        }),
+        deps
+      );
+      expect(sendMessage.mock.calls[0][1]).toContain('Gửi lại ảnh sau khi chọn việc cần làm.');
+      expect(insertTask).not.toHaveBeenCalled();
+
+      sendMessage.mockClear();
+      await handleTaskproofCommand(adminMessage('like'), deps);
+      expect(sendMessage.mock.calls[0][1]).toBe(sampleAskReply(['like']));
 
       sendMessage.mockClear();
       const photo = inboundFrom({
@@ -831,6 +854,43 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
       expect(insertTask.mock.calls[0][0].referenceText).toBe('Caption sua tay');
       expect(insertTask.mock.calls[0][0].link).toBe(fb);
       expect(insertTask.mock.calls[0][0].officialChatId).toBe('group_task');
+      expect(insertTask.mock.calls[0][0].requiredActions).toEqual(['like']);
+      expect(insertTask.mock.calls[0][0].postType).toBe('video');
+    });
+
+    it('skips the action question when /task already names the work', async () => {
+      const sendMessage = vi.fn().mockResolvedValue({});
+      const insertTask = vi.fn().mockReturnValue(createdTask({ required_count: 12 }));
+      const fb = 'https://www.facebook.com/share/v/1FS7f9MknZ/';
+      const deps = {
+        sendMessage,
+        insertTask,
+        ensureListening: async () => ({ status: 200, state: 'listening' as const, raw: {} }),
+        getAdminChatId: () => ADMIN,
+        listLinkedGroups: () => ONE_GROUP,
+        publicBaseUrl: () => 'https://public.example',
+        now: () => 1_000,
+        downloadSampleImage: async () => SAMPLE_PNG,
+      };
+      await handleTaskproofCommand(adminMessage(`/task ${fb} full`), deps);
+      expect(sendMessage.mock.calls[0][1]).toBe(sampleAskReply(['like', 'cmt', 'share']));
+      expect(insertTask).not.toHaveBeenCalled();
+      await handleTaskproofCommand(
+        inboundFrom({
+          event_name: 'message.image.received',
+          message: {
+            photo: 'https://cdn.example/full.png',
+            chat: { id: ADMIN, chat_type: 'PRIVATE' },
+            from: { id: ADMIN },
+          },
+        }),
+        deps
+      );
+      await handleTaskproofCommand(adminMessage('1'), deps);
+      expect(insertTask).toHaveBeenCalledOnce();
+      expect(insertTask.mock.calls[0][0].requiredActions).toEqual(['like', 'cmt', 'share']);
+      expect(insertTask.mock.calls[0][0].postType).toBe('video');
+      expect(insertTask.mock.calls[0][0].postTypeLocked).toBe(false);
     });
 
     it('keeps a typed caption when a later sample photo arrives', async () => {
@@ -846,6 +906,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
         downloadSampleImage: async () => SAMPLE_PNG,
       };
       await handleTaskproofCommand(adminMessage(`/task ${fb}`), deps);
+      await handleTaskproofCommand(adminMessage('like'), deps);
       await handleTaskproofCommand(
         inboundFrom({
           event_name: 'message.image.received',
@@ -906,6 +967,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
           downloadSampleImage: async () => SAMPLE_PNG,
         };
         await handleTaskproofCommand(adminMessage(`/task ${fb}`), deps);
+        await handleTaskproofCommand(adminMessage('like'), deps);
         await handleTaskproofCommand(
           inboundFrom({
             event_name: 'message.image.received',
@@ -969,6 +1031,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
           downloadSampleImage: async () => SAMPLE_PNG,
         };
         await handleTaskproofCommand(adminMessage(`/task ${fb}`), deps);
+        await handleTaskproofCommand(adminMessage('like'), deps);
         await handleTaskproofCommand(
           inboundFrom({
             event_name: 'message.image.received',
@@ -1017,6 +1080,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
           downloadSampleImage: async () => SAMPLE_PNG,
         };
         await handleTaskproofCommand(adminMessage(`/task ${fb}`), deps);
+        await handleTaskproofCommand(adminMessage('like'), deps);
         await handleTaskproofCommand(
           inboundFrom({
             event_name: 'message.image.received',
@@ -1059,6 +1123,14 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
         listLinkedGroups: () => ONE_GROUP,
         now: () => 3_000,
         downloadSampleImage: async () => SAMPLE_PNG,
+      });
+      expect(insertTask).not.toHaveBeenCalled();
+      await handleTaskproofCommand(adminMessage('like'), {
+        sendMessage,
+        insertTask,
+        getAdminChatId: () => ADMIN,
+        listLinkedGroups: () => ONE_GROUP,
+        now: () => 3_000,
       });
       expect(insertTask).not.toHaveBeenCalled();
       await handleTaskproofCommand(

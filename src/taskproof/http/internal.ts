@@ -7,11 +7,12 @@
  * sendPhoto chỉ nhận URL https — không đưa đường dẫn đĩa.
  */
 
-import fs from 'fs';
+import fsp from 'fs/promises';
 import path from 'path';
+import { sniffImageKind } from '../imageKind';
 import { toReportJpeg } from '../records/reportJpeg';
 import { Router, Request, Response } from 'express';
-import { ZaloClient } from '../../core/zaloClient';
+import { getSharedZaloClient } from '../../core/zaloClient';
 import { getDatabase } from '../../store';
 import { rejectIfInvalidInternalKey, rejectIfInvalidSignedFileUrl } from './internalAuth';
 import { notifyAdminWorkerDown } from './notifyAdmin';
@@ -43,11 +44,11 @@ export interface TaskproofInternalDeps {
 }
 
 function defaultSendPhoto(chatId: string, photoUrl: string, caption?: string): Promise<unknown> {
-  return new ZaloClient().sendPhoto(chatId, photoUrl, caption);
+  return getSharedZaloClient().sendPhoto(chatId, photoUrl, caption);
 }
 
 function defaultSendMessage(chatId: string, text: string): Promise<unknown> {
-  return new ZaloClient().sendMessage(chatId, text);
+  return getSharedZaloClient().sendMessage(chatId, text);
 }
 
 function defaultAdminChatId(): string {
@@ -75,26 +76,34 @@ function resolveInsideRoot(rootDir: string, filePath: string): string | null {
 
 /** Zalo sendPhoto decodes from Content-Type. A PNG saved as .jpg must not be labeled jpeg. */
 export function contentTypeForImage(buf: Buffer, fallback: string): string {
-  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
-  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return 'image/png';
-  if (buf.length >= 12 && buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
-    return 'image/webp';
-  }
+  const kind = sniffImageKind(buf);
+  if (kind) return `image/${kind}`;
   return fallback;
 }
 
-function sendFileOr404(
+async function readJailedFile(rootDir: string, filePath: string): Promise<Buffer | null> {
+  const jailed = resolveInsideRoot(rootDir, filePath);
+  if (!jailed) return null;
+  try {
+    const stat = await fsp.stat(jailed);
+    if (!stat.isFile()) return null;
+    return await fsp.readFile(jailed);
+  } catch {
+    return null;
+  }
+}
+
+async function sendFileOr404(
   res: Response,
   filePath: string,
   contentType: string,
   rootDir: string
-): void {
-  const jailed = resolveInsideRoot(rootDir, filePath);
-  if (!jailed || !fs.existsSync(jailed) || !fs.statSync(jailed).isFile()) {
+): Promise<void> {
+  const raw = await readJailedFile(rootDir, filePath);
+  if (!raw) {
     res.status(404).json({ success: false, error: 'not_found' });
     return;
   }
-  const raw = fs.readFileSync(jailed);
   // Content-Length avoids chunked transfer. Zalo's photo fetcher stores a blank bubble when the body is chunked.
   res.setHeader('Content-Type', contentTypeForImage(raw, contentType));
   res.setHeader('Content-Length', raw.length);
@@ -104,12 +113,11 @@ function sendFileOr404(
 
 /** Proof photos are re-encoded. QR login images stay the original PNG. */
 async function sendProofJpegOr404(res: Response, filePath: string, rootDir: string): Promise<void> {
-  const jailed = resolveInsideRoot(rootDir, filePath);
-  if (!jailed || !fs.existsSync(jailed) || !fs.statSync(jailed).isFile()) {
+  const raw = await readJailedFile(rootDir, filePath);
+  if (!raw) {
     res.status(404).json({ success: false, error: 'not_found' });
     return;
   }
-  const raw = fs.readFileSync(jailed);
   let jpeg: Buffer;
   try {
     jpeg = await toReportJpeg(raw);
@@ -376,14 +384,14 @@ export function createTaskproofInternalRouter(deps: TaskproofInternalDeps = {}):
     }
   });
 
-  router.get('/internal/taskproof/qr/:id', (req: Request, res: Response) => {
+  router.get('/internal/taskproof/qr/:id', async (req: Request, res: Response) => {
     if (rejectIfInvalidSignedFileUrl(req, res)) return;
     const id = typeof req.params.id === 'string' ? req.params.id : '';
     if (!id || !SAFE_ID_RE.test(id)) {
       res.status(404).json({ success: false, error: 'not_found' });
       return;
     }
-    sendFileOr404(res, path.join(qrDir(), `${id}.png`), 'image/png', qrDir());
+    await sendFileOr404(res, path.join(qrDir(), `${id}.png`), 'image/png', qrDir());
   });
 
   router.get('/internal/taskproof/file/:submission_id', async (req: Request, res: Response) => {

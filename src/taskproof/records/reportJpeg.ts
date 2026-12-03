@@ -5,11 +5,30 @@
  */
 
 import sharp from 'sharp';
+import { configureSharpLimits } from '../sharpConfig';
+
+configureSharpLimits();
 
 /** Longest side Zalo's fetcher reliably displays. */
 const MAX_EDGE = 1280;
 
 export async function toReportJpeg(buf: Buffer): Promise<Buffer> {
+  const meta = await sharp(buf, { failOn: 'none', animated: false })
+    .metadata()
+    .catch(() => null);
+  if (
+    meta &&
+    meta.format === 'jpeg' &&
+    !meta.isProgressive &&
+    (!meta.orientation || meta.orientation === 1) &&
+    (meta.width ?? 0) > 0 &&
+    (meta.height ?? 0) > 0 &&
+    (meta.width ?? 0) <= MAX_EDGE &&
+    (meta.height ?? 0) <= MAX_EDGE
+  ) {
+    return buf;
+  }
+
   return sharp(buf, { failOn: 'none', animated: false })
     .rotate()
     .resize({

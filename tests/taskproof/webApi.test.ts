@@ -8,11 +8,13 @@ import { initTaskproofTables } from '../../src/taskproof/records/store';
 import { taskproofWebRouter } from '../../src/taskproof/http/webApi';
 import { getTaskproofSetting, setTaskproofSetting } from '../../src/taskproof/records/settings';
 import { kickTaskCompletionReport } from '../../src/taskproof/records/report';
-import { postRefreshMembers } from '../../src/taskproof/http/workerClient';
+import { postEngineMode, postRefreshMembers } from '../../src/taskproof/http/workerClient';
+import { SIFT_FALLBACK_NOTE } from '../../src/taskproof/engineMode';
 vi.mock('../../src/taskproof/http/workerClient', () => ({
   postEnsureListening: vi.fn().mockResolvedValue({ status: 200, state: 'listening', raw: {} }),
   postMaybeStop: vi.fn().mockResolvedValue({ status: 200, json: {} }),
   postRefreshMembers: vi.fn().mockResolvedValue({ status: 200, json: { refreshed: [] } }),
+  postEngineMode: vi.fn().mockResolvedValue({ status: 200, json: { mode: 'sift' } }),
 }));
 
 vi.mock('../../src/taskproof/records/report', () => ({
@@ -260,6 +262,41 @@ describe('Task-proof Web UI API (Step 12)', () => {
     expect(huy.status).toBe(200);
     const huyRow = db.prepare(`SELECT status FROM tasks WHERE id = 't2'`).get() as { status: string };
     expect(huyRow.status).toBe('cancelled');
+  });
+
+  it('reads and switches the verification engine without the generic settings form', async () => {
+    const before = await fetch(`${baseUrl}/api/taskproof/engine`);
+    expect(await before.json()).toEqual({ mode: 'hybrid', notice: '' });
+
+    const ignored = await fetch(`${baseUrl}/api/taskproof/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ taskproof_engine: 'sift', default_required_count: 4 }),
+    });
+    expect(ignored.status).toBe(200);
+    expect(getTaskproofSetting('taskproof_engine', db)).toBe('hybrid');
+
+    vi.mocked(postEngineMode).mockClear();
+    const switched = await fetch(`${baseUrl}/api/taskproof/engine`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'sift' }),
+    });
+    expect(switched.status).toBe(200);
+    expect(await switched.json()).toMatchObject({
+      success: true,
+      mode: 'sift',
+      notice: SIFT_FALLBACK_NOTE,
+    });
+    expect(postEngineMode).toHaveBeenCalledWith('sift');
+    expect(getTaskproofSetting('taskproof_engine', db)).toBe('sift');
+
+    const bad = await fetch(`${baseUrl}/api/taskproof/engine`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'opencv' }),
+    });
+    expect(bad.status).toBe(400);
   });
 
 });

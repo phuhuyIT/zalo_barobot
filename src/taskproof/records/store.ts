@@ -24,6 +24,7 @@ export const TASKPROOF_TABLES = [
   'group_id_map',
   'processed_messages',
   'taskproof_settings',
+  'task_member_progress',
 ] as const;
 
 export type TaskStatus = 'collecting' | 'overdue' | 'completed' | 'cancelled';
@@ -51,12 +52,17 @@ export function initTaskproofTables(database: Database.Database): void {
       reminded_at INTEGER,
       remind_count INTEGER NOT NULL DEFAULT 0,
       reported_at INTEGER,
-      sample_stored_path TEXT
+      sample_stored_path TEXT,
+      canonical_link TEXT,
+      post_type TEXT NOT NULL DEFAULT 'image',
+      post_type_locked INTEGER NOT NULL DEFAULT 0,
+      required_actions TEXT NOT NULL DEFAULT '["like"]',
+      sample_meta TEXT
     );
 
-    CREATE INDEX IF NOT EXISTS idx_tasks_short_code ON tasks(short_code);
     CREATE INDEX IF NOT EXISTS idx_tasks_open ON tasks(status);
     CREATE INDEX IF NOT EXISTS idx_tasks_open_zca ON tasks(zca_group_id, status);
+    CREATE INDEX IF NOT EXISTS idx_tasks_created ON tasks(created_at);
 
     CREATE TABLE IF NOT EXISTS submissions (
       id TEXT PRIMARY KEY,
@@ -67,7 +73,12 @@ export function initTaskproofTables(database: Database.Database): void {
       stored_path TEXT,
       match_score REAL NOT NULL,
       created_at INTEGER NOT NULL,
-      UNIQUE(task_id, uid_from)
+      proof_origin TEXT NOT NULL DEFAULT 'group',
+      phash TEXT,
+      detected_like INTEGER NOT NULL DEFAULT 0,
+      detected_cmt INTEGER NOT NULL DEFAULT 0,
+      detected_share INTEGER NOT NULL DEFAULT 0,
+      verdict TEXT
     );
 
     CREATE TABLE IF NOT EXISTS group_members_cache (
@@ -111,7 +122,10 @@ export function initTaskproofTables(database: Database.Database): void {
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL,
       consumed_at INTEGER,
-      chosen_official_chat_id TEXT
+      chosen_official_chat_id TEXT,
+      required_actions TEXT,
+      post_type TEXT,
+      post_type_locked INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS idx_task_group_picks_admin
       ON task_group_picks(admin_chat_id, created_at);
@@ -126,15 +140,52 @@ export function initTaskproofTables(database: Database.Database): void {
       image_path TEXT NOT NULL DEFAULT '',
       photo_url TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL,
-      expires_at INTEGER NOT NULL
+      expires_at INTEGER NOT NULL,
+      required_actions TEXT,
+      post_type TEXT,
+      post_type_locked INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS task_member_progress (
+      task_id TEXT NOT NULL,
+      uid_from TEXT NOT NULL,
+      display_name TEXT,
+      has_liked INTEGER NOT NULL DEFAULT 0,
+      has_commented INTEGER NOT NULL DEFAULT 0,
+      has_shared INTEGER NOT NULL DEFAULT 0,
+      is_completed INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      completed_at INTEGER,
+      PRIMARY KEY (task_id, uid_from),
+      FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
     );
 
     CREATE INDEX IF NOT EXISTS idx_submissions_task ON submissions(task_id);
     CREATE INDEX IF NOT EXISTS idx_processed_messages_created ON processed_messages(created_at);
   `);
 
+  ensureTaskV2Columns(database);
   ensureSubmissionProofOrigin(database);
+  rebuildSubmissionsIfInlineMemberUnique(database);
+  ensureSubmissionV2Columns(database);
+  ensurePickV2Columns(database);
   ensureTaskSamplePath(database);
+  database.exec(`
+    DROP INDEX IF EXISTS idx_tasks_short_code;
+    CREATE INDEX IF NOT EXISTS idx_submissions_task_uid ON submissions(task_id, uid_from);
+    CREATE INDEX IF NOT EXISTS idx_submissions_task_phash ON submissions(task_id, phash);
+    CREATE INDEX IF NOT EXISTS idx_progress_task_completed ON task_member_progress(task_id, is_completed);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_unique_post_per_group
+      ON tasks(official_chat_id, canonical_link)
+      WHERE status != 'cancelled' AND canonical_link IS NOT NULL;
+  `);
+  if (columnNames(database, 'tasks').has('reported_at')) {
+    database.exec(`
+      CREATE INDEX IF NOT EXISTS idx_tasks_unreported
+        ON tasks(created_at)
+        WHERE status = 'completed' AND reported_at IS NULL;
+    `);
+  }
   initializedDbs.add(database);
   seedTaskproofSettings(database);
 }
@@ -155,6 +206,115 @@ export function ensureSubmissionProofOrigin(database: Database.Database): void {
   );
 }
 
+function columnNames(database: Database.Database, table: string): Set<string> {
+  const cols = database.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return new Set(cols.map((col) => col.name));
+}
+
+function addMissingColumns(
+  database: Database.Database,
+  table: string,
+  specs: Array<[column: string, ddl: string]>
+): void {
+  const existing = columnNames(database, table);
+  for (const [column, ddl] of specs) {
+    if (existing.has(column)) continue;
+    database.exec(`ALTER TABLE ${table} ADD COLUMN ${ddl}`);
+    existing.add(column);
+  }
+}
+
+/** Cột v2 trên tasks. Bảng cũ không có các cột này trong CREATE. */
+export function ensureTaskV2Columns(database: Database.Database): void {
+  addMissingColumns(database, 'tasks', [
+    ['canonical_link', 'canonical_link TEXT'],
+    ['post_type', `post_type TEXT NOT NULL DEFAULT 'image'`],
+    ['post_type_locked', 'post_type_locked INTEGER NOT NULL DEFAULT 0'],
+    ['required_actions', `required_actions TEXT NOT NULL DEFAULT '["like"]'`],
+    ['sample_meta', 'sample_meta TEXT'],
+  ]);
+}
+
+export function ensureSubmissionV2Columns(database: Database.Database): void {
+  addMissingColumns(database, 'submissions', [
+    ['phash', 'phash TEXT'],
+    ['detected_like', 'detected_like INTEGER NOT NULL DEFAULT 0'],
+    ['detected_cmt', 'detected_cmt INTEGER NOT NULL DEFAULT 0'],
+    ['detected_share', 'detected_share INTEGER NOT NULL DEFAULT 0'],
+    ['verdict', 'verdict TEXT'],
+  ]);
+}
+
+function ensurePickActionColumns(database: Database.Database, table: string): void {
+  addMissingColumns(database, table, [
+    ['required_actions', 'required_actions TEXT'],
+    ['post_type', 'post_type TEXT'],
+    ['post_type_locked', 'post_type_locked INTEGER NOT NULL DEFAULT 0'],
+  ]);
+}
+
+export function ensurePickV2Columns(database: Database.Database): void {
+  ensurePickActionColumns(database, 'task_group_picks');
+  ensurePickActionColumns(database, 'task_sample_pending');
+}
+
+function submissionsCreateSql(database: Database.Database): string {
+  const row = database
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'submissions'`)
+    .get() as { sql: string } | undefined;
+  return row?.sql || '';
+}
+
+/** UNIQUE(task_id, uid_from) nằm trong CREATE TABLE. SQLite không ALTER được. */
+export function submissionsHaveInlineMemberUnique(database: Database.Database): boolean {
+  return /UNIQUE\s*\(\s*task_id\s*,\s*uid_from\s*\)/i.test(submissionsCreateSql(database));
+}
+
+const SUBMISSIONS_V2_DDL = `
+  CREATE TABLE submissions_new (
+    id TEXT PRIMARY KEY,
+    task_id TEXT NOT NULL REFERENCES tasks(id),
+    uid_from TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    image_url TEXT NOT NULL,
+    stored_path TEXT,
+    match_score REAL NOT NULL,
+    created_at INTEGER NOT NULL,
+    proof_origin TEXT NOT NULL DEFAULT 'group',
+    phash TEXT,
+    detected_like INTEGER NOT NULL DEFAULT 0,
+    detected_cmt INTEGER NOT NULL DEFAULT 0,
+    detected_share INTEGER NOT NULL DEFAULT 0,
+    verdict TEXT
+  );
+`;
+
+/**
+ * submissions_new → copy → drop → rename. Giữ mọi row.
+ * verdict trên row cũ là NULL. Không có UNIQUE(task_id, uid_from).
+ */
+export function rebuildSubmissionsIfInlineMemberUnique(database: Database.Database): void {
+  if (!submissionsHaveInlineMemberUnique(database)) return;
+  ensureSubmissionProofOrigin(database);
+  const rebuild = database.transaction(() => {
+    database.exec(SUBMISSIONS_V2_DDL);
+    database.exec(`
+      INSERT INTO submissions_new (
+        id, task_id, uid_from, display_name, image_url, stored_path,
+        match_score, created_at, proof_origin
+      )
+      SELECT
+        id, task_id, uid_from, display_name, image_url, stored_path,
+        match_score, created_at, COALESCE(proof_origin, 'group')
+      FROM submissions
+    `);
+    database.exec(`DROP TABLE submissions`);
+    database.exec(`ALTER TABLE submissions_new RENAME TO submissions`);
+    database.exec(`CREATE INDEX IF NOT EXISTS idx_submissions_task ON submissions(task_id)`);
+  });
+  rebuild();
+}
+
 const PROCESSED_MESSAGE_TTL_MS = 14 * 24 * 60 * 60 * 1000;
 const GROUP_PICK_RETENTION_MS = 24 * 60 * 60 * 1000;
 
@@ -162,14 +322,16 @@ export function pruneTaskproofEphemeral(
   database: Database.Database,
   now: number = Date.now()
 ): { processed: number; picks: number } {
-  const processed = database
-    .prepare(`DELETE FROM processed_messages WHERE created_at < ?`)
-    .run(now - PROCESSED_MESSAGE_TTL_MS);
-  const picks = database
-    .prepare(`DELETE FROM task_group_picks WHERE expires_at < ?`)
-    .run(now - GROUP_PICK_RETENTION_MS);
-  database.prepare(`DELETE FROM task_sample_pending WHERE expires_at < ?`).run(now);
-  return { processed: Number(processed.changes || 0), picks: Number(picks.changes || 0) };
+  return database.transaction(() => {
+    const processed = database
+      .prepare(`DELETE FROM processed_messages WHERE created_at < ?`)
+      .run(now - PROCESSED_MESSAGE_TTL_MS);
+    const picks = database
+      .prepare(`DELETE FROM task_group_picks WHERE expires_at < ?`)
+      .run(now - GROUP_PICK_RETENTION_MS);
+    database.prepare(`DELETE FROM task_sample_pending WHERE expires_at < ?`).run(now);
+    return { processed: Number(processed.changes || 0), picks: Number(picks.changes || 0) };
+  })();
 }
 
 export function listMissingTaskproofTables(database: Database.Database): string[] {

@@ -63,25 +63,27 @@ export function saveGroupMap(
   if (!official || !zca) {
     return { ok: false, error: 'official_chat_id and zca_group_id are required' };
   }
-  const conflict = groupMapConflict(official, zca, database);
-  if (conflict) return { ok: false, error: conflict };
-
   const db = dbOf(database);
-  db.prepare(
-    `INSERT INTO group_id_map (official_chat_id, zca_group_id, display_name, linked_at, linked_by_uid)
-     VALUES (?, ?, ?, ?, NULL)
-     ON CONFLICT(official_chat_id) DO UPDATE SET
-       zca_group_id = excluded.zca_group_id,
-       display_name = COALESCE(excluded.display_name, group_id_map.display_name),
-       linked_at = excluded.linked_at`
-  ).run(official, zca, displayName, now);
+  return db.transaction((): { ok: true } | { ok: false; error: string } => {
+    const conflict = groupMapConflict(official, zca, db);
+    if (conflict) return { ok: false, error: conflict };
 
-  db.prepare(
-    `UPDATE tasks SET zca_group_id = ?
-     WHERE official_chat_id = ? AND status IN ('collecting', 'overdue')`
-  ).run(zca, official);
+    db.prepare(
+      `INSERT INTO group_id_map (official_chat_id, zca_group_id, display_name, linked_at, linked_by_uid)
+       VALUES (?, ?, ?, ?, NULL)
+       ON CONFLICT(official_chat_id) DO UPDATE SET
+         zca_group_id = excluded.zca_group_id,
+         display_name = COALESCE(excluded.display_name, group_id_map.display_name),
+         linked_at = excluded.linked_at`
+    ).run(official, zca, displayName, now);
 
-  return { ok: true };
+    db.prepare(
+      `UPDATE tasks SET zca_group_id = ?
+       WHERE official_chat_id = ? AND status IN ('collecting', 'overdue')`
+    ).run(zca, official);
+
+    return { ok: true };
+  })();
 }
 
 /**
@@ -92,11 +94,13 @@ export function deleteGroupMap(
   database?: Database.Database
 ): boolean {
   const db = dbOf(database);
-  const result = db.prepare(`DELETE FROM group_id_map WHERE official_chat_id = ?`).run(officialChatId);
-  if (!result.changes) return false;
-  db.prepare(
-    `UPDATE tasks SET zca_group_id = NULL
-     WHERE official_chat_id = ? AND status IN ('collecting', 'overdue')`
-  ).run(officialChatId);
-  return true;
+  return db.transaction(() => {
+    const result = db.prepare(`DELETE FROM group_id_map WHERE official_chat_id = ?`).run(officialChatId);
+    if (!result.changes) return false;
+    db.prepare(
+      `UPDATE tasks SET zca_group_id = NULL
+       WHERE official_chat_id = ? AND status IN ('collecting', 'overdue')`
+    ).run(officialChatId);
+    return true;
+  })();
 }

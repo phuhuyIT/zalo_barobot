@@ -128,7 +128,10 @@ export async function scanGroupHistoryForTask(
       console.log(
         `[TaskProofWorker] /quet ghi nhận thành công từ uid=${image.uidFrom} (tên: "${image.displayName || image.uidFrom}") cho task ${input.shortCode}`
       );
-      if (result.closed) summary.closed = true;
+      if (result.closed) {
+        summary.closed = true;
+        break;
+      }
     } else if (result.outcome === 'skipped') {
       summary.skipped += 1;
       console.log(

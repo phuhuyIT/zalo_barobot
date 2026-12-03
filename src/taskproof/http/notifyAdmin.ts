@@ -7,7 +7,7 @@
  */
 
 import { getRecipientChatId } from '../../config';
-import { ZaloClient } from '../../core/zaloClient';
+import { getSharedZaloClient } from '../../core/zaloClient';
 
 export interface WorkerDownInfo {
   code: number | null;
@@ -42,7 +42,7 @@ export async function notifyAdminWorkerDown(
 
   const send =
     deps.sendMessage ??
-    ((chatId: string, text: string) => new ZaloClient().sendMessage(chatId, text));
+    ((chatId: string, text: string) => getSharedZaloClient().sendMessage(chatId, text));
 
   try {
     await send(adminChatId, formatWorkerDownMessage(info));

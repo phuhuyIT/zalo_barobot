@@ -91,6 +91,17 @@ export function listLinkedOpenZcaGroups(db: Database.Database): string[] {
   return rows.map((row) => row.id).filter(Boolean);
 }
 
+const observedMemberNames = new WeakMap<Database.Database, Map<string, string>>();
+
+function clearObservedGroup(db: Database.Database, zcaGroupId: string): void {
+  const map = observedMemberNames.get(db);
+  if (!map) return;
+  const prefix = `${zcaGroupId}:`;
+  for (const k of map.keys()) {
+    if (k.startsWith(prefix)) map.delete(k);
+  }
+}
+
 export function replaceMemberCache(
   db: Database.Database,
   zcaGroupId: string,
@@ -109,6 +120,7 @@ export function replaceMemberCache(
     }
   });
   tx();
+  clearObservedGroup(db, zcaGroupId);
 }
 
 /** Zalo đôi khi trả `uid_version` (`123_0`) trong memVerList. */
@@ -146,6 +158,18 @@ export function observeMember(
 ): void {
   const uid = stripMemberId(userId);
   if (!zcaGroupId || !uid) return;
+  const resolvedName = (displayName || '').trim() || uid;
+  let cache = observedMemberNames.get(db);
+  if (!cache) {
+    cache = new Map();
+    observedMemberNames.set(db, cache);
+  }
+  const cacheKey = `${zcaGroupId}:${uid}`;
+  const prev = cache.get(cacheKey);
+  if (prev !== undefined && (prev === resolvedName || resolvedName === uid)) {
+    return;
+  }
+
   const existingTs = cacheUpdatedAt(db, zcaGroupId);
   const stamp = existingTs ?? now;
   db.prepare(
@@ -156,7 +180,11 @@ export function observeMember(
          WHEN excluded.display_name != excluded.user_id THEN excluded.display_name
          ELSE group_members_cache.display_name
        END`
-  ).run(zcaGroupId, uid, (displayName || '').trim() || uid, stamp);
+  ).run(zcaGroupId, uid, resolvedName, stamp);
+
+  if (resolvedName !== uid || prev === undefined) {
+    cache.set(cacheKey, resolvedName);
+  }
 }
 
 function displayNameOf(

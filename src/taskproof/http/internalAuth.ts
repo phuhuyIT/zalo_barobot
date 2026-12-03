@@ -8,7 +8,7 @@
 
 import { Request, Response } from 'express';
 import crypto from 'crypto';
-import { getInternalApiKey, PROOF_URL_TTL_MS, QR_URL_TTL_MS } from '../env';
+import { getInternalApiKey, PROOF_URL_TTL_MS, QR_URL_TTL_MS, signPathWithSecret } from '../env';
 
 export { PROOF_URL_TTL_MS, QR_URL_TTL_MS };
 
@@ -42,10 +42,6 @@ export function readInternalKey(req: Request): string {
   return readInternalKeyFromHeader(req) || firstString(req.query.key);
 }
 
-function signPath(pathname: string, expMs: number, secret: string): string {
-  return crypto.createHmac('sha256', secret).update(`${pathname}\n${expMs}`).digest('hex');
-}
-
 export function buildSignedQuery(
   pathname: string,
   ttlMs: number,
@@ -53,7 +49,7 @@ export function buildSignedQuery(
 ): { exp: number; sig: string } {
   const secret = getInternalApiKey();
   const exp = now + ttlMs;
-  return { exp, sig: signPath(pathname, exp, secret) };
+  return { exp, sig: signPathWithSecret(pathname, exp, secret) };
 }
 
 export function signedQueryString(pathname: string, ttlMs: number, now: number = Date.now()): string {
@@ -72,7 +68,7 @@ export function verifySignedQuery(
   const exp = typeof expRaw === 'string' || typeof expRaw === 'number' ? Number(expRaw) : NaN;
   const sig = firstString(sigRaw);
   if (!sig || !Number.isFinite(exp) || exp <= now) return false;
-  const expected = signPath(pathname, exp, secret);
+  const expected = signPathWithSecret(pathname, exp, secret);
   return timingSafeCompare(sig, expected);
 }
 

@@ -17,8 +17,12 @@ import {
   type Message,
 } from 'zca-js';
 import { HISTORY_API_MAX_COUNT, parseZcaTs } from '../quet';
+import { withTimeout } from '../asyncTimeout';
 import { isImageHref } from './imageFetch';
 import { ZcaCredentials } from './session';
+
+const ZCA_LOGIN_TIMEOUT_MS = 30_000;
+const ZCA_CALL_TIMEOUT_MS = 15_000;
 
 export interface QrLoginOpts {
   qrPath: string;
@@ -214,11 +218,15 @@ async function requestRecentGroup(
   const query: Record<string, string | number> = { nretry: 0 };
   if (method === 'GET') query.params = encryptedParams;
   const url = utils.makeURL(`${host}/api/cm/getrecentv2`, query);
-  const response = await utils.request(
-    url,
-    method === 'POST'
-      ? { method: 'POST', body: new URLSearchParams({ params: encryptedParams }) }
-      : { method: 'GET' }
+  const response = await withTimeout(
+    utils.request(
+      url,
+      method === 'POST'
+        ? { method: 'POST', body: new URLSearchParams({ params: encryptedParams }) }
+        : { method: 'GET' }
+    ),
+    ZCA_CALL_TIMEOUT_MS,
+    'getrecentv2 timeout'
   );
   return utils.resolve(response);
 }
@@ -514,7 +522,11 @@ export function createZcaLoginPort(): ZcaLoginPort {
   return {
     async login(credentials: ZcaCredentials): Promise<void> {
       const zalo = new Zalo();
-      activeApi = await zalo.login(credentials as Credentials);
+      activeApi = await withTimeout(
+        zalo.login(credentials as Credentials),
+        ZCA_LOGIN_TIMEOUT_MS,
+        'zca login timeout'
+      );
       wireRecentHistoryApi(activeApi);
       wireListener(activeApi);
     },
@@ -657,7 +669,11 @@ export function createZcaLoginPort(): ZcaLoginPort {
 
     async getGroupInfo(groupId: string): Promise<ZcaGroupInfoSnapshot | null> {
       if (!activeApi) return null;
-      const res = await activeApi.getGroupInfo(groupId);
+      const res = await withTimeout(
+        activeApi.getGroupInfo(groupId),
+        ZCA_CALL_TIMEOUT_MS,
+        'zca getGroupInfo timeout'
+      );
       const map = res?.gridInfoMap || {};
       const info = map[groupId] || Object.values(map)[0];
       if (!info) return null;
@@ -685,7 +701,11 @@ export function createZcaLoginPort(): ZcaLoginPort {
 
     async getGroupMembersInfo(ids: string[]): Promise<ZcaMemberProfile[]> {
       if (!activeApi || ids.length === 0) return [];
-      const res = await activeApi.getGroupMembersInfo(ids);
+      const res = await withTimeout(
+        activeApi.getGroupMembersInfo(ids),
+        ZCA_CALL_TIMEOUT_MS,
+        'zca getGroupMembersInfo timeout'
+      );
       const profiles = res?.profiles || {};
       return Object.values(profiles).map((p) => ({
         id: String(p.id),
@@ -699,10 +719,14 @@ export function createZcaLoginPort(): ZcaLoginPort {
       content: { msg: string; mentions?: ZcaMention[] }
     ): Promise<void> {
       if (!activeApi) throw new Error('zca-js is not logged in');
-      await activeApi.sendMessage(
-        { msg: content.msg, mentions: content.mentions },
-        threadId,
-        ThreadType.Group
+      await withTimeout(
+        activeApi.sendMessage(
+          { msg: content.msg, mentions: content.mentions },
+          threadId,
+          ThreadType.Group
+        ),
+        ZCA_CALL_TIMEOUT_MS,
+        'zca sendGroupMessage timeout'
       );
     },
 
@@ -724,7 +748,7 @@ export function createZcaLoginPort(): ZcaLoginPort {
         } catch (wsErr: unknown) {
           const wsMsg = wsErr instanceof Error ? wsErr.message : String(wsErr);
           console.error('[TaskProofWorker] websocket history lỗi:', wsMsg);
-          throw new Error(formatHistoryApiError(err));
+          throw new Error(formatHistoryApiError(err), { cause: wsErr });
         }
       }
     },

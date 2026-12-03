@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { scoreImagePair, stopImageMatcher } from '../../src/taskproof/worker/imageMatch';
+import { scoreImagePair, setSiftArmed, stopImageMatcher } from '../../src/taskproof/worker/imageMatch';
 
 const SCRIPT = `
 import json, os, sys, time
@@ -69,6 +69,18 @@ describe('long-lived image matcher', () => {
       else process.env[key] = value;
     }
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('does not spawn SIFT while hybrid has disarmed it', async () => {
+    setSiftArmed(false);
+    try {
+      await expect(scoreImagePair(path.join(dir, 'ref.bin'), Buffer.from('photo'))).rejects.toThrow(
+        /hybrid/
+      );
+      expect(fs.existsSync(path.join(dir, 'pid'))).toBe(false);
+    } finally {
+      setSiftArmed(true);
+    }
   });
 
   it('scores two photos one at a time on one process', async () => {

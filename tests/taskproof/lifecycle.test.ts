@@ -39,6 +39,7 @@ function openDb(): Database.Database {
   configureSqliteConnection(db);
   initTables(db);
   initTaskproofTables(db);
+  setTaskproofSetting('taskproof_engine', 'sift', db);
   return db;
 }
 

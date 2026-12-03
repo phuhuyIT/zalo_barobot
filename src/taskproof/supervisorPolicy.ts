@@ -49,9 +49,14 @@ export async function waitForHttpOk(
     if (options.isDead?.()) {
       throw new Error(`Process died before ${url} became ready`);
     }
+    const remaining = Math.max(250, timeoutMs - (Date.now() - startedAt));
     try {
-      const res = await fetch(url);
-      if (res.ok) return;
+      const res = await fetch(url, { signal: AbortSignal.timeout(Math.min(2_000, remaining)) });
+      if (res.ok) {
+        await res.body?.cancel().catch(() => undefined);
+        return;
+      }
+      await res.body?.cancel().catch(() => undefined);
     } catch {
       // Chưa lên — thử lại.
     }
@@ -63,6 +68,7 @@ export async function waitForHttpOk(
 
 export const WORKER_RESPAWN_BACKOFF_MS = [2_000, 10_000, 60_000] as const;
 const WORKER_STABLE_MS = 60_000;
+const DEFAULT_NOTIFY_THROTTLE_MS = 10 * 60_000;
 
 export function attachSupervisor(opts: {
   bot: SupervisedChild;
@@ -75,6 +81,8 @@ export function attachSupervisor(opts: {
   log?: (msg: string) => void;
   spawnWorker?: () => SupervisedChild;
   scheduleTimeout?: (fn: () => void, ms: number) => () => void;
+  notifyThrottleMs?: number;
+  now?: () => number;
 }): { beginShutdown: (signal?: NodeJS.Signals) => void } {
   let shuttingDown = false;
   let exited = false;
@@ -82,6 +90,9 @@ export function attachSupervisor(opts: {
   let respawnAttempt = 0;
   let cancelRespawn: (() => void) | null = null;
   let cancelStable: (() => void) | null = null;
+  let lastNotifyAt = 0;
+  const notifyThrottleMs = opts.notifyThrottleMs ?? DEFAULT_NOTIFY_THROTTLE_MS;
+  const nowFn = opts.now ?? Date.now;
 
   const scheduleTimeout =
     opts.scheduleTimeout ??
@@ -116,10 +127,14 @@ export function attachSupervisor(opts: {
         `[Supervisor] Worker đã thoát (code=${code}, signal=${signal}). Official bot vẫn chạy — /gui không bị ảnh hưởng.`
       );
       if (decision.action === 'keep-bot-and-notify') {
-        void Promise.resolve(opts.notifyWorkerDown({ code, signal })).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          opts.log?.(`[Supervisor] Không gửi được cảnh báo worker-down: ${msg}`);
-        });
+        const current = nowFn();
+        if (lastNotifyAt === 0 || current - lastNotifyAt >= notifyThrottleMs) {
+          lastNotifyAt = current;
+          void Promise.resolve(opts.notifyWorkerDown({ code, signal })).catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            opts.log?.(`[Supervisor] Không gửi được cảnh báo worker-down: ${msg}`);
+          });
+        }
       }
       if (!opts.spawnWorker) return;
       const delay =

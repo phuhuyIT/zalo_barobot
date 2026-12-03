@@ -11,24 +11,38 @@
 
 import crypto from 'crypto';
 import fs from 'fs';
+import fsp from 'fs/promises';
 import path from 'path';
 import Database from 'better-sqlite3';
 import { getDatabase } from '../store';
 import { getProofDir } from './env';
 import { sniffImageKind } from './imageKind';
+import { ActionType, memberProofGuide, parseActionsJson } from './actionParser';
 import { closeTaskIfQuotaReached } from './records/lifecycle';
 import { kickTaskCompletionReport } from './records/report';
 import { getTaskproofSetting } from './records/settings';
+import { analyzeSamplePost, geminiApiKey } from './worker/geminiVerifier';
 import { downloadImageBytes } from './worker/imageFetch';
+import { compressProofJpeg } from './worker/imageHash';
+import { stripMemberId } from './worker/memberCache';
 
 export const SAMPLE_TTL_MS = 10 * 60 * 1000;
 
 export const SAMPLE_CAPTION_FALLBACK = 'Ảnh mẫu';
 
+export const ACTIONS_ASK_REPLY =
+  'Bài này cần làm những gì? (Gõ tự do, vd: like, like cmt, full, hoặc kèm video/anh)';
+
 export const SAMPLE_ASK_REPLY = [
-  'Gửi một ảnh chụp bài viết vào chat này.',
-  'Ảnh đó là mẫu để đối chiếu minh chứng, và được tính cho admin.',
+  'Gửi một ảnh chụp đúng bài gốc vào chat này.',
+  'Chỉ một ảnh mẫu để đối chiếu. Ảnh này không thay cho minh chứng của thành viên.',
 ].join('\n');
+
+/** Admin gửi một ảnh bài gốc. Kèm hướng dẫn ảnh thành viên phải nộp theo việc đã chọn. */
+export function sampleAskReply(actions: ActionType[] | null): string {
+  if (!actions || actions.length === 0) return SAMPLE_ASK_REPLY;
+  return `${SAMPLE_ASK_REPLY}\n\n${memberProofGuide(actions)}`;
+}
 
 export const SAMPLE_NEED_PHOTO_REPLY = 'Cần một ảnh chụp bài, không phải tin chữ. Gửi ảnh vào chat này.';
 
@@ -47,6 +61,9 @@ export interface SamplePending {
   photoUrl: string;
   createdAt: number;
   expiresAt: number;
+  requiredActions: ActionType[] | null;
+  postType: 'image' | 'video' | null;
+  postTypeLocked: boolean;
 }
 
 interface SampleRow {
@@ -60,6 +77,9 @@ interface SampleRow {
   photo_url: string;
   created_at: number;
   expires_at: number;
+  required_actions: string | null;
+  post_type: string | null;
+  post_type_locked: number;
 }
 
 function dbOf(database?: Database.Database): Database.Database {
@@ -78,24 +98,16 @@ function mapRow(row: SampleRow): SamplePending {
     photoUrl: row.photo_url || '',
     createdAt: row.created_at,
     expiresAt: row.expires_at,
+    requiredActions: parseActionsJson(row.required_actions),
+    postType: row.post_type === 'video' || row.post_type === 'image' ? row.post_type : null,
+    postTypeLocked: row.post_type_locked === 1,
   };
 }
 
 const SELECT_PENDING = `SELECT admin_chat_id, link, required_count, deadline, report_group_id,
-            caption, image_path, photo_url, created_at, expires_at
+            caption, image_path, photo_url, created_at, expires_at,
+            required_actions, post_type, post_type_locked
      FROM task_sample_pending WHERE admin_chat_id = ?`;
-
-function stripMemberId(raw: string): string {
-  const value = (raw || '').trim();
-  if (!value) return '';
-  const ver = value.match(/^(.+)_(\d+)$/);
-  return ver ? ver[1] : value;
-}
-
-function sampleFilePath(adminChatId: string): string {
-  const safe = (adminChatId || 'admin').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
-  return path.join(getProofDir(), '_sample', `${safe}.bin`);
-}
 
 function deleteFile(filePath: string): void {
   if (!filePath) return;
@@ -106,11 +118,22 @@ function deleteFile(filePath: string): void {
   }
 }
 
-export function clearSamplePending(adminChatId: string, database?: Database.Database): void {
+export function clearSamplePending(
+  adminChatId: string,
+  database?: Database.Database,
+  expectedCreatedAt?: number
+): void {
   const db = dbOf(database);
   const row = db.prepare(SELECT_PENDING).get(adminChatId) as SampleRow | undefined;
-  if (row?.image_path) deleteFile(row.image_path);
+  if (!row) return;
+  if (expectedCreatedAt !== undefined && row.created_at !== expectedCreatedAt) return;
+  if (row.image_path) deleteFile(row.image_path);
   db.prepare(`DELETE FROM task_sample_pending WHERE admin_chat_id = ?`).run(adminChatId);
+}
+
+function sampleFilePath(adminChatId: string): string {
+  const safe = (adminChatId || 'admin').replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 80);
+  return path.join(getProofDir(), '_sample', `${safe}.bin`);
 }
 
 export function saveAwaitingSample(
@@ -121,6 +144,9 @@ export function saveAwaitingSample(
     deadline: number;
     reportGroupId: string;
     now?: number;
+    requiredActions?: ActionType[] | null;
+    postType?: 'image' | 'video' | null;
+    postTypeLocked?: boolean;
   },
   database?: Database.Database
 ): SamplePending {
@@ -128,11 +154,16 @@ export function saveAwaitingSample(
   clearSamplePending(input.adminChatId, db);
   const now = input.now ?? Date.now();
   const expiresAt = now + SAMPLE_TTL_MS;
+  const actions =
+    input.requiredActions && input.requiredActions.length > 0
+      ? JSON.stringify(input.requiredActions)
+      : null;
   db.prepare(
     `INSERT INTO task_sample_pending (
        admin_chat_id, link, required_count, deadline, report_group_id,
-       caption, image_path, photo_url, created_at, expires_at
-     ) VALUES (?, ?, ?, ?, ?, '', '', '', ?, ?)`
+       caption, image_path, photo_url, created_at, expires_at,
+       required_actions, post_type, post_type_locked
+     ) VALUES (?, ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?)`
   ).run(
     input.adminChatId,
     input.link,
@@ -140,7 +171,10 @@ export function saveAwaitingSample(
     input.deadline > 0 ? input.deadline : 0,
     input.reportGroupId || '',
     now,
-    expiresAt
+    expiresAt,
+    actions,
+    input.postType || null,
+    input.postTypeLocked ? 1 : 0
   );
   return {
     adminChatId: input.adminChatId,
@@ -153,7 +187,38 @@ export function saveAwaitingSample(
     photoUrl: '',
     createdAt: now,
     expiresAt,
+    requiredActions: input.requiredActions && input.requiredActions.length > 0 ? input.requiredActions : null,
+    postType: input.postType || null,
+    postTypeLocked: Boolean(input.postTypeLocked),
   };
+}
+
+export function updatePendingActions(
+  adminChatId: string,
+  actions: ActionType[],
+  postType: 'image' | 'video' | null,
+  postTypeLocked: boolean,
+  now: number = Date.now(),
+  database?: Database.Database
+): SamplePending | null {
+  const db = dbOf(database);
+  const pending = getOpenSample(adminChatId, now, db);
+  if (!pending) return null;
+  const expiresAt = now + SAMPLE_TTL_MS;
+  const locked = postTypeLocked || pending.postTypeLocked;
+  const nextType = postTypeLocked && postType ? postType : pending.postType || postType;
+  db.prepare(
+    `UPDATE task_sample_pending
+     SET required_actions = ?, post_type = ?, post_type_locked = ?, expires_at = ?
+     WHERE admin_chat_id = ?`
+  ).run(
+    JSON.stringify(actions),
+    nextType,
+    locked ? 1 : 0,
+    expiresAt,
+    adminChatId
+  );
+  return getOpenSample(adminChatId, now, db);
 }
 
 export function getOpenSample(
@@ -270,27 +335,48 @@ export async function recordAdminSampleProof(
   const now = input.now ?? Date.now();
   const pending = getOpenSample(input.adminChatId, now, db);
   if (!pending || !pending.imagePath) return '';
+  const pendingCreatedAt = pending.createdAt;
   let image: Buffer;
   try {
-    image = fs.readFileSync(pending.imagePath);
+    image = await fsp.readFile(pending.imagePath);
   } catch {
-    clearSamplePending(input.adminChatId, db);
+    clearSamplePending(input.adminChatId, db, pendingCreatedAt);
     return 'Không đọc được file ảnh mẫu nên chưa lưu mẫu đối chiếu.';
   }
   if (!sniffImageKind(image)) {
-    clearSamplePending(input.adminChatId, db);
+    clearSamplePending(input.adminChatId, db, pendingCreatedAt);
     return 'Ảnh mẫu không phải JPEG, PNG hoặc WebP nên chưa lưu mẫu đối chiếu.';
   }
 
   const dir = path.join(getProofDir(), input.taskId);
-  fs.mkdirSync(dir, { recursive: true });
+  await fsp.mkdir(dir, { recursive: true });
   const storedPath = path.join(dir, 'sample.jpg');
-  fs.writeFileSync(storedPath, image);
+  await fsp.writeFile(storedPath, image);
   db.prepare(`UPDATE tasks SET sample_stored_path = ? WHERE id = ?`).run(storedPath, input.taskId);
+  if (getTaskproofSetting('taskproof_engine', db) === 'hybrid' && geminiApiKey()) {
+    try {
+      const sampleJpeg = await compressProofJpeg(image).catch(() => image);
+      const meta = await analyzeSamplePost(sampleJpeg);
+      const locked = db
+        .prepare(`SELECT post_type_locked FROM tasks WHERE id = ?`)
+        .get(input.taskId) as { post_type_locked: number } | undefined;
+      if (locked && locked.post_type_locked === 0 && meta.is_video_post) {
+        db.prepare(`UPDATE tasks SET post_type = 'video', sample_meta = ? WHERE id = ?`).run(
+          JSON.stringify(meta),
+          input.taskId
+        );
+      } else {
+        db.prepare(`UPDATE tasks SET sample_meta = ? WHERE id = ?`).run(JSON.stringify(meta), input.taskId);
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[TaskProof] Không đọc được ảnh mẫu bằng Gemini:', msg);
+    }
+  }
 
   const member = resolveAdminMember(input.zcaGroupId, db);
   const photoUrl = pending.photoUrl || 'sample://admin';
-  clearSamplePending(input.adminChatId, db);
+  clearSamplePending(input.adminChatId, db, pendingCreatedAt);
   if (!member) {
     return [
       'Đã lưu ảnh mẫu để đối chiếu minh chứng.',

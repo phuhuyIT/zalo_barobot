@@ -12,9 +12,9 @@
  */
 
 import fs from 'fs';
-import path from 'path';
 import Database from 'better-sqlite3';
 import { getProofDir } from '../env';
+import { proofDirectory } from './proofPath';
 import { getTaskproofSetting } from './settings';
 import { listMissingTaskproofTables } from './store';
 
@@ -122,7 +122,12 @@ export function listDueAutoReminders(
 }
 
 export function deleteTaskProofDir(taskId: string, proofDir: string = getProofDir()): void {
-  const dir = path.join(proofDir, taskId);
+  let dir: string;
+  try {
+    dir = proofDirectory(proofDir, taskId);
+  } catch {
+    return;
+  }
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch {
@@ -142,13 +147,25 @@ export function countDistinctSubmitters(db: Database.Database, taskId: string): 
  * overdue không đóng task — chỉ quota /dong /huy /stale mới đóng.
  * Không xóa proofs ở đây (báo cáo T6 xóa sau reported_at).
  */
+function countMembersTowardQuota(db: Database.Database, taskId: string): number {
+  if (getTaskproofSetting('taskproof_engine', db) !== 'hybrid') {
+    return countDistinctSubmitters(db, taskId);
+  }
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS n FROM task_member_progress WHERE task_id = ? AND is_completed = 1`
+    )
+    .get(taskId) as { n: number };
+  return Number(row?.n || 0);
+}
+
 export function closeTaskIfQuotaReached(db: Database.Database, taskId: string): boolean {
   const task = db
     .prepare(`SELECT required_count, status FROM tasks WHERE id = ?`)
     .get(taskId) as { required_count: number; status: string } | undefined;
   if (!task) return false;
   if (task.status !== 'collecting' && task.status !== 'overdue') return false;
-  if (countDistinctSubmitters(db, taskId) < task.required_count) return false;
+  if (countMembersTowardQuota(db, taskId) < task.required_count) return false;
   const result = db
     .prepare(
       `UPDATE tasks SET status = 'completed'
@@ -179,14 +196,18 @@ export function cancelTask(
   taskId: string,
   opts: { proofDir?: string } = {}
 ): boolean {
-  const result = db
-    .prepare(
-      `UPDATE tasks SET status = 'cancelled'
-       WHERE id = ? AND status IN ('collecting', 'overdue')`
-    )
-    .run(taskId);
-  if (!result.changes) return false;
-  db.prepare(`DELETE FROM submissions WHERE task_id = ?`).run(taskId);
+  const changed = db.transaction(() => {
+    const result = db
+      .prepare(
+        `UPDATE tasks SET status = 'cancelled'
+         WHERE id = ? AND status IN ('collecting', 'overdue')`
+      )
+      .run(taskId);
+    if (!result.changes) return false;
+    db.prepare(`DELETE FROM submissions WHERE task_id = ?`).run(taskId);
+    return true;
+  })();
+  if (!changed) return false;
   deleteTaskProofDir(taskId, opts.proofDir ?? getProofDir());
   return true;
 }

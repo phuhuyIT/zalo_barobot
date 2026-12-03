@@ -8,6 +8,7 @@ import { initTaskproofTables } from '../../src/taskproof/records/store';
 import {
   formatAdminReportedNotice,
   kickTaskCompletionReport,
+  listSubmissionsForTask,
   listUnreportedCompletedTasks,
   reportUnreportedCompletedTasks,
   resetReportInFlightForTests,
@@ -335,6 +336,36 @@ describe('T6 completion report (Step 10)', () => {
     expect(sendPhoto).toHaveBeenCalledWith('admin_dm', 'https://photo-stal-1.zdn.vn/gr/jpg/123/img.jpg');
     // Ensure proofFileUrl was not used when CDN URL succeeded
     expect(proofFileUrl).not.toHaveBeenCalled();
+    db.close();
+  });
+
+  it('sends both PASS group proofs for a completed hybrid member and skips the rest', () => {
+    const db = openDb();
+    insertTask(db, { id: 't-hyb', code: 'HYB001' });
+    insertSub(db, { id: 'like', taskId: 't-hyb', uid: 'u1', name: 'An', storedPath: '/p/like.jpg' });
+    insertSub(db, { id: 'share', taskId: 't-hyb', uid: 'u1', name: 'An', storedPath: '/p/share.jpg' });
+    insertSub(db, { id: 'blank', taskId: 't-hyb', uid: 'u1', name: 'An', storedPath: '/p/blank.jpg' });
+    db.prepare(`UPDATE tasks SET required_actions = ? WHERE id = 't-hyb'`).run('["like","share"]');
+    db.prepare(
+      `UPDATE submissions SET verdict = 'PASS', created_at = 2, detected_share = 1 WHERE id = 'share'`
+    ).run();
+    db.prepare(
+      `UPDATE submissions SET verdict = 'PASS', created_at = 1, detected_like = 1 WHERE id = 'like'`
+    ).run();
+    db.prepare(`UPDATE submissions SET verdict = 'PASS', created_at = 3 WHERE id = 'blank'`).run();
+    insertSub(db, { id: 'other', taskId: 't-hyb', uid: 'u2', name: 'Binh', storedPath: '/p/other.jpg' });
+    db.prepare(`UPDATE submissions SET verdict = 'PASS' WHERE id = 'other'`).run();
+    insertSub(db, { id: 'sample', taskId: 't-hyb', uid: 'u1', name: 'An', storedPath: '/p/sample.jpg' });
+    db.prepare(`UPDATE submissions SET proof_origin = 'sample' WHERE id = 'sample'`).run();
+    db.prepare(
+      `INSERT INTO task_member_progress
+         (task_id, uid_from, display_name, has_liked, has_commented, has_shared, is_completed, updated_at, completed_at)
+       VALUES ('t-hyb', 'u1', 'An', 1, 0, 1, 1, 3, 3),
+              ('t-hyb', 'u2', 'Binh', 1, 0, 0, 0, 3, NULL)`
+    ).run();
+
+    const rows = listSubmissionsForTask('t-hyb', db);
+    expect(rows.map((row) => row.id)).toEqual(['like', 'share']);
     db.close();
   });
 });

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { configureSqliteConnection, initTables } from '../../src/store';
 import { initTaskproofTables } from '../../src/taskproof/records/store';
+import { setTaskproofSetting } from '../../src/taskproof/records/settings';
 import {
   cookieHeaderFromCredentials,
   downloadImageBytes,
@@ -31,6 +32,7 @@ function openDb(): Database.Database {
   configureSqliteConnection(db);
   initTables(db);
   initTaskproofTables(db);
+  setTaskproofSetting('taskproof_engine', 'sift', db);
   return db;
 }
 

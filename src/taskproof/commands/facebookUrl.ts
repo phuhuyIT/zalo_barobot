@@ -8,12 +8,15 @@ const INPUT_HOSTS = new Set([
   'facebook.com',
   'www.facebook.com',
   'm.facebook.com',
+  'mbasic.facebook.com',
   'web.facebook.com',
   'fb.com',
   'www.fb.com',
   'fb.watch',
   'www.fb.watch',
 ]);
+
+const CANONICAL_QUERY = new Set(['story_fbid', 'id', 'v', 'fbid', 'set']);
 
 const URL_RE = /https?:\/\/[^\s<>"'\\]+/gi;
 
@@ -46,7 +49,7 @@ export function isAcceptedFacebookPath(pathname: string, host: string): boolean 
   if (p.includes('/photo.php')) return true;
   if (p.includes('/reel/') || p.includes('/reels/')) return true;
   if (p === '/watch' || p.startsWith('/watch/') || p.startsWith('/watch?')) return true;
-  if (p.includes('/share/p/') || p.includes('/share/v/')) return true;
+  if (p.includes('/share/p/') || p.includes('/share/v/') || p.includes('/share/r/')) return true;
   return false;
 }
 
@@ -70,6 +73,26 @@ export function parseFacebookPostUrl(raw: string): URL | null {
   if (!isFacebookInputHost(host)) return null;
   if (!isAcceptedFacebookPath(url.pathname, host)) return null;
   return url;
+}
+
+/** Host không www/m/mbasic, bỏ query theo dõi. Null nếu không phải permalink bài. */
+export function normalizeFacebookUrl(raw: string): {
+  canonicalUrl: string;
+  isVideoUrl: boolean;
+} | null {
+  const url = parseFacebookPostUrl(raw);
+  if (!url) return null;
+  const host = hostnameOf(url).replace(/^(www\.|m\.|mbasic\.|web\.)/, '');
+  const pathname = url.pathname.replace(/\/+$/, '');
+  const cleanParams = new URLSearchParams();
+  for (const [key, value] of Array.from(url.searchParams.entries()).sort()) {
+    if (CANONICAL_QUERY.has(key)) cleanParams.set(key, value);
+  }
+  const queryString = cleanParams.toString();
+  const canonicalUrl = `${host}${pathname}${queryString ? `?${queryString}` : ''}`;
+  const isVideoUrl =
+    host === 'fb.watch' || /\/(reel|reels|videos|watch|share\/v|share\/r)(\/|$)/i.test(pathname);
+  return { canonicalUrl, isVideoUrl };
 }
 
 export function firstFacebookPostUrl(text: string): string {

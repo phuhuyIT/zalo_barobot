@@ -32,6 +32,7 @@ function openDb(): Database.Database {
   configureSqliteConnection(db);
   initTables(db);
   initTaskproofTables(db);
+  setTaskproofSetting('taskproof_engine', 'sift', db);
   return db;
 }
 
@@ -673,6 +674,36 @@ describe('task-proof reminders (Step 7)', () => {
       const result = await runtime.remind('t1');
       expect(result).toMatchObject({ reminded: false, kind: 'none', missing_count: 0 });
       expect(sendGroupMessage).not.toHaveBeenCalled();
+      db.close();
+    });
+
+    it('hybrid still reminds a member who sent a proof but has not finished every action', async () => {
+      const db = openDb();
+      setTaskproofSetting('taskproof_engine', 'hybrid', db);
+      insertOpenTask(db);
+      db.prepare(
+        `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, match_score, created_at)
+         VALUES ('s1', 't1', 'u1', 'A', 'https://img', 0.9, 0)`
+      ).run();
+      db.prepare(
+        `INSERT INTO task_member_progress
+           (task_id, uid_from, display_name, has_liked, has_commented, has_shared, is_completed, updated_at)
+         VALUES ('t1', 'u2', 'B', 1, 1, 1, 1, 1)`
+      ).run();
+      const sent: Array<{ mentions?: Array<{ uid: string }> }> = [];
+      const runtime = loggedInRuntime(
+        db,
+        mockPort({
+          getGroupInfo: async () => groupInfo({ memberIds: ['u1', 'u2', 'u3'] }),
+          sendGroupMessage: async (_threadId, content) => {
+            sent.push({ mentions: content.mentions });
+          },
+        })
+      );
+      const result = await runtime.remind('t1');
+      expect(result).toMatchObject({ httpStatus: 200, reminded: true, missing_count: 2 });
+      const uids = (sent[0].mentions || []).map((row) => row.uid).sort();
+      expect(uids).toEqual(['u1', 'u3']);
       db.close();
     });
   });

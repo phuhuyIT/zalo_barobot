@@ -12,7 +12,15 @@ import { getVietnamTimeParts } from '../sheets/dateUtils';
 import { getDatabase } from '../store';
 import { getPublicBaseUrl } from './env';
 import { listGroupMaps } from './records/maps';
-import { insertNewTask, InsertedTask, InsertTaskInput, resolveTaskDeadline } from './records/tasks';
+import { memberProofGuide, parseActionsJson } from './actionParser';
+import {
+  DuplicateTaskError,
+  duplicateTaskMessage,
+  insertNewTask,
+  InsertedTask,
+  InsertTaskInput,
+  resolveTaskDeadline,
+} from './records/tasks';
 import { ParsedTaskFields } from './commands/types';
 import { recordAdminSampleProof } from './sampleCaption';
 import { postEnsureListening, EnsureListeningResponse } from './http/workerClient';
@@ -20,7 +28,7 @@ import { postEnsureListening, EnsureListeningResponse } from './http/workerClien
 export const GROUP_PICK_TTL_MS = 10 * 60 * 1000;
 
 export const GROUP_COMMAND_HINT =
-  'Gõ /task, /tasks, /nhac, /huy, /dong, /quet trong chat riêng 1-1 với bot, không gõ trong nhóm.';
+  'Gõ /task, /tasks, /nhac, /suatask, /engine, /huy, /dong, /quet trong chat riêng 1-1 với bot, không gõ trong nhóm.';
 
 export const PRIVATE_NOT_ADMIN_HINT =
   'Chỉ admin được dùng lệnh task-proof trong chat riêng với bot.';
@@ -50,6 +58,9 @@ export interface GroupPickRow {
   expires_at: number;
   consumed_at: number | null;
   chosen_official_chat_id: string | null;
+  required_actions: string | null;
+  post_type: string | null;
+  post_type_locked: number;
 }
 
 export interface PlaceTaskDeps {
@@ -97,6 +108,10 @@ function parseGroupsJson(raw: string): LinkedGroup[] {
   }
 }
 
+const PICK_COLUMNS = `token, admin_chat_id, link, reference_text, required_count, deadline,
+            report_group_id, groups_json, created_at, expires_at, consumed_at,
+            chosen_official_chat_id, required_actions, post_type, post_type_locked`;
+
 function mapPickRow(row: {
   token: string;
   admin_chat_id: string;
@@ -110,6 +125,9 @@ function mapPickRow(row: {
   expires_at: number;
   consumed_at: number | null;
   chosen_official_chat_id: string | null;
+  required_actions: string | null;
+  post_type: string | null;
+  post_type_locked: number;
 }): GroupPickRow {
   return {
     token: row.token,
@@ -124,10 +142,34 @@ function mapPickRow(row: {
     expires_at: row.expires_at,
     consumed_at: row.consumed_at,
     chosen_official_chat_id: row.chosen_official_chat_id,
+    required_actions: row.required_actions,
+    post_type: row.post_type,
+    post_type_locked: row.post_type_locked,
+  };
+}
+
+type PickQueryRow = Parameters<typeof mapPickRow>[0];
+
+function taskInsertFromFields(
+  fields: ParsedTaskFields,
+  officialChatId: string,
+  deadlineUtcMs: number
+): InsertTaskInput {
+  return {
+    officialChatId,
+    link: fields.link,
+    referenceText: fields.caption,
+    requiredCount: fields.requiredCount,
+    deadlineUtcMs,
+    reportGroupId: fields.reportGroupId,
+    requiredActions: fields.actions ?? null,
+    postType: fields.postType,
+    postTypeLocked: Boolean(fields.postTypeLocked),
   };
 }
 
 export function fieldsFromPick(pick: GroupPickRow): ParsedTaskFields {
+  const postType = pick.post_type === 'video' || pick.post_type === 'image' ? pick.post_type : undefined;
   return {
     link: pick.link,
     caption: pick.reference_text,
@@ -135,6 +177,9 @@ export function fieldsFromPick(pick: GroupPickRow): ParsedTaskFields {
     deadlineUtcMs: pick.deadline > 0 ? pick.deadline : null,
     reportGroupId: pick.report_group_id,
     needsSampleImage: false,
+    actions: parseActionsJson(pick.required_actions),
+    postType,
+    postTypeLocked: pick.post_type_locked === 1,
   };
 }
 
@@ -155,27 +200,39 @@ export function createGroupPick(
   const token = input.token || crypto.randomBytes(16).toString('hex');
   const expiresAt = now + ttl;
 
-  db.prepare(`DELETE FROM task_group_picks WHERE admin_chat_id = ? AND consumed_at IS NULL`).run(
-    input.adminChatId
-  );
+  const requiredActions =
+    input.fields.actions && input.fields.actions.length > 0
+      ? JSON.stringify(input.fields.actions)
+      : null;
+  const deadlineVal =
+    input.fields.deadlineUtcMs && input.fields.deadlineUtcMs > 0 ? input.fields.deadlineUtcMs : 0;
 
-  db.prepare(
-    `INSERT INTO task_group_picks (
-       token, admin_chat_id, link, reference_text, required_count, deadline,
-       report_group_id, groups_json, created_at, expires_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
-    token,
-    input.adminChatId,
-    input.fields.link,
-    input.fields.caption,
-    input.fields.requiredCount,
-    input.fields.deadlineUtcMs && input.fields.deadlineUtcMs > 0 ? input.fields.deadlineUtcMs : 0,
-    input.fields.reportGroupId || '',
-    JSON.stringify(input.groups),
-    now,
-    expiresAt
-  );
+  db.transaction(() => {
+    db.prepare(`DELETE FROM task_group_picks WHERE admin_chat_id = ? AND consumed_at IS NULL`).run(
+      input.adminChatId
+    );
+    db.prepare(
+      `INSERT INTO task_group_picks (
+         token, admin_chat_id, link, reference_text, required_count, deadline,
+         report_group_id, groups_json, created_at, expires_at,
+         required_actions, post_type, post_type_locked
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      token,
+      input.adminChatId,
+      input.fields.link,
+      input.fields.caption,
+      input.fields.requiredCount,
+      deadlineVal,
+      input.fields.reportGroupId || '',
+      JSON.stringify(input.groups),
+      now,
+      expiresAt,
+      requiredActions,
+      input.fields.postType || null,
+      input.fields.postTypeLocked ? 1 : 0
+    );
+  })();
 
   return {
     token,
@@ -190,33 +247,18 @@ export function createGroupPick(
     expires_at: expiresAt,
     consumed_at: null,
     chosen_official_chat_id: null,
+    required_actions: requiredActions,
+    post_type: input.fields.postType || null,
+    post_type_locked: input.fields.postTypeLocked ? 1 : 0,
   };
 }
 
 export function getGroupPick(token: string, database?: Database.Database): GroupPickRow | null {
   const row = dbOf(database)
     .prepare(
-      `SELECT token, admin_chat_id, link, reference_text, required_count, deadline,
-              report_group_id, groups_json, created_at, expires_at, consumed_at,
-              chosen_official_chat_id
-       FROM task_group_picks WHERE token = ?`
+      `SELECT ${PICK_COLUMNS} FROM task_group_picks WHERE token = ?`
     )
-    .get(token) as
-    | {
-        token: string;
-        admin_chat_id: string;
-        link: string;
-        reference_text: string;
-        required_count: number | null;
-        deadline: number;
-        report_group_id: string;
-        groups_json: string;
-        created_at: number;
-        expires_at: number;
-        consumed_at: number | null;
-        chosen_official_chat_id: string | null;
-      }
-    | undefined;
+    .get(token) as PickQueryRow | undefined;
   return row ? mapPickRow(row) : null;
 }
 
@@ -227,29 +269,12 @@ export function getOpenGroupPickForAdmin(
 ): GroupPickRow | null {
   const row = dbOf(database)
     .prepare(
-      `SELECT token, admin_chat_id, link, reference_text, required_count, deadline,
-              report_group_id, groups_json, created_at, expires_at, consumed_at,
-              chosen_official_chat_id
+      `SELECT ${PICK_COLUMNS}
        FROM task_group_picks
        WHERE admin_chat_id = ? AND consumed_at IS NULL AND expires_at > ?
        ORDER BY created_at DESC LIMIT 1`
     )
-    .get(adminChatId, now) as
-    | {
-        token: string;
-        admin_chat_id: string;
-        link: string;
-        reference_text: string;
-        required_count: number | null;
-        deadline: number;
-        report_group_id: string;
-        groups_json: string;
-        created_at: number;
-        expires_at: number;
-        consumed_at: number | null;
-        chosen_official_chat_id: string | null;
-      }
-    | undefined;
+    .get(adminChatId, now) as PickQueryRow | undefined;
   return row ? mapPickRow(row) : null;
 }
 
@@ -361,11 +386,13 @@ export function fieldSummary(fields: ParsedTaskFields): string[] {
   ];
 }
 
-/** Tin trong nhóm làm việc: chỉ link bài và một câu ngắn. Chi tiết gửi riêng admin. */
+/** Tin trong nhóm: link bài và ảnh thành viên phải nộp theo việc của task. */
 export function formatGroupTaskPost(_created: InsertedTask, fields: ParsedTaskFields): string {
   const link = (fields.link || '').trim();
   const ask = 'Các đồng chí thực hiện nhé!';
-  return link ? `${link}\n${ask}` : ask;
+  const guide =
+    fields.actions && fields.actions.length > 0 ? `\n${memberProofGuide(fields.actions)}` : '';
+  return link ? `${link}\n${ask}${guide}` : `${ask}${guide}`;
 }
 
 export function resolveGroupChoice(raw: string, groups: LinkedGroup[]): LinkedGroup | null {
@@ -424,6 +451,9 @@ async function announcePlacedTask(
       deadlineUtcMs: created.deadline,
     }),
   ];
+  if (fields.actions && fields.actions.length > 0) {
+    lines.push(memberProofGuide(fields.actions));
+  }
   if (!groupPosted) {
     lines.push('Không gửi được tin vào nhóm (bot có trong nhóm không?). Task vẫn lưu.');
   }
@@ -434,7 +464,7 @@ async function announcePlacedTask(
     if (line.trim()) lines.push(line);
   }
 
-  let listen: EnsureListeningResponse | null = null;
+  let listen: EnsureListeningResponse;
   try {
     listen = await ensureListening(created.id);
   } catch (err: unknown) {
@@ -458,17 +488,19 @@ export async function placeTaskInGroup(
   group: LinkedGroup,
   adminChatId: string,
   deps: PlaceTaskDeps
-): Promise<InsertedTask> {
+): Promise<InsertedTask | null> {
   const insert = deps.insertTask ?? ((input: InsertTaskInput) => insertNewTask(input));
   const deadlineUtcMs = resolveTaskDeadline(fields.deadlineUtcMs);
-  const created = insert({
-    officialChatId: group.official_chat_id,
-    link: fields.link,
-    referenceText: fields.caption,
-    requiredCount: fields.requiredCount,
-    deadlineUtcMs,
-    reportGroupId: fields.reportGroupId,
-  });
+  let created: InsertedTask;
+  try {
+    created = insert(taskInsertFromFields(fields, group.official_chat_id, deadlineUtcMs));
+  } catch (err: unknown) {
+    if (err instanceof DuplicateTaskError) {
+      await deps.sendMessage(adminChatId, duplicateTaskMessage(err.existing));
+      return null;
+    }
+    throw err;
+  }
   await announcePlacedTask(created, fields, group, adminChatId, deps);
   return created;
 }
@@ -506,19 +538,31 @@ export async function completePickByIndex(
   const insert = deps.insertTask ?? ((input: InsertTaskInput) => insertNewTask(input, db));
   const fields = fieldsFromPick(pick);
   let created: InsertedTask | undefined;
-  const placed = db.transaction(() => {
-    const consumed = consumeGroupPick(token, group.official_chat_id, now, db);
-    if (!consumed) return false;
-    created = insert({
-      officialChatId: group.official_chat_id,
-      link: fields.link,
-      referenceText: fields.caption,
-      requiredCount: fields.requiredCount,
-      deadlineUtcMs: resolveTaskDeadline(fields.deadlineUtcMs, now, db),
-      reportGroupId: fields.reportGroupId,
-    });
-    return true;
-  })();
+  let placed: boolean;
+  try {
+    placed = db.transaction(() => {
+      const consumed = consumeGroupPick(token, group.official_chat_id, now, db);
+      if (!consumed) return false;
+      created = insert(
+        taskInsertFromFields(
+          fields,
+          group.official_chat_id,
+          resolveTaskDeadline(fields.deadlineUtcMs, now, db)
+        )
+      );
+      return true;
+    })();
+  } catch (err: unknown) {
+    if (err instanceof DuplicateTaskError) {
+      return {
+        ok: false,
+        status: 409,
+        title: 'Bài đã có task',
+        body: duplicateTaskMessage(err.existing),
+      };
+    }
+    throw err;
+  }
   if (!placed || !created) {
     return {
       ok: false,
@@ -527,7 +571,7 @@ export async function completePickByIndex(
       body: 'Link này đã dùng. Xem tin nhắn từ bot trong chat riêng.',
     };
   }
-  let proofNote = '';
+  let proofNote: string;
   try {
     proofNote = await recordAdminSampleProof(
       {

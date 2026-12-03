@@ -8,14 +8,18 @@
 
 import dotenv from 'dotenv';
 import { getWorkerPort, WORKER_BIND_HOST } from '../env';
+import { countLinkedOpenTasks } from '../records/lifecycle';
+import { getTaskproofSetting } from '../records/settings';
 import { closeWorkerDatabase, getWorkerDatabase } from '../records/store';
-import { stopImageMatcher } from './imageMatch';
+import { setSiftArmed, stopImageMatcher } from './imageMatch';
+import { getWorkerRuntime } from './runtime';
 import { createWorkerApp, startWorkerHttp } from './http';
 dotenv.config();
 process.env.TZ = process.env.TZ || 'Asia/Ho_Chi_Minh';
 
 try {
-  getWorkerDatabase();
+  const db = getWorkerDatabase();
+  if (getTaskproofSetting('taskproof_engine', db) !== 'sift') setSiftArmed(false);
 } catch (err: unknown) {
   const msg = err instanceof Error ? err.message : String(err);
   console.error('[TaskProofWorker] Từ chối start — bảng task-proof chưa sẵn sàng:', msg);
@@ -27,14 +31,33 @@ const port = getWorkerPort();
 void startWorkerHttp(createWorkerApp(), port, WORKER_BIND_HOST)
   .then((server) => {
     console.log(`[TaskProofWorker] Đang lắng nghe ${WORKER_BIND_HOST}:${port} (không public)`);
+    try {
+      const db = getWorkerDatabase();
+      if (countLinkedOpenTasks(db) > 0) {
+        void getWorkerRuntime()
+          .ensureListening()
+          .then((result) => {
+            console.log(`[TaskProofWorker] Có task mở, phiên zca: ${result.state}`);
+          })
+          .catch((err: unknown) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            console.warn('[TaskProofWorker] Không mở lại được phiên zca:', msg);
+          });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[TaskProofWorker] Không kiểm tra được task mở:', msg);
+    }
 
     const handleShutdown = (signal: string) => {
       console.log(`[TaskProofWorker] Nhận ${signal}, đang đóng...`);
+      getWorkerRuntime().shutdown();
       const force = setTimeout(() => {
         console.error('[TaskProofWorker] Hết thời gian shutdown — thoát cứng.');
         process.exit(1);
       }, 8_000);
       if (typeof force.unref === 'function') force.unref();
+      server.closeIdleConnections?.();
       server.close(() => {
         void stopImageMatcher().finally(() => {
           closeWorkerDatabase();
@@ -44,6 +67,9 @@ void startWorkerHttp(createWorkerApp(), port, WORKER_BIND_HOST)
       });
     };
 
+    process.on('unhandledRejection', (reason) => {
+      console.error('[TaskProofWorker] Unhandled rejection:', reason);
+    });
     process.on('SIGTERM', () => handleShutdown('SIGTERM'));
     process.on('SIGINT', () => handleShutdown('SIGINT'));
   })

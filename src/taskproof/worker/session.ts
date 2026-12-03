@@ -3,7 +3,7 @@
  *
  * Lưu cookie / imei / user-agent sau login QR hoặc session (T8).
  * Thử file session trước; chỉ QR khi file hỏng / login fail.
- * Không tự retry QR sau lần quét thất bại.
+ * Cache theo mtime/size để tránh đọc & parse lại trên mỗi ảnh minh chứng.
  */
 
 import fs from 'fs';
@@ -16,6 +16,13 @@ export interface ZcaCredentials {
   userAgent: string;
 }
 
+let cachedSession: {
+  filePath: string;
+  mtimeMs: number;
+  size: number;
+  creds: ZcaCredentials;
+} | null = null;
+
 export function isValidCredentials(value: unknown): value is ZcaCredentials {
   if (!value || typeof value !== 'object') return false;
   const rec = value as Record<string, unknown>;
@@ -24,12 +31,21 @@ export function isValidCredentials(value: unknown): value is ZcaCredentials {
 
 export function loadSession(filePath: string = getSessionFilePath()): ZcaCredentials | null {
   try {
-    if (!fs.existsSync(filePath)) return null;
+    const stat = fs.statSync(filePath);
+    if (
+      cachedSession &&
+      cachedSession.filePath === filePath &&
+      cachedSession.mtimeMs === stat.mtimeMs &&
+      cachedSession.size === stat.size
+    ) {
+      return cachedSession.creds;
+    }
     const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return isValidCredentials(parsed) ? parsed : null;
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.warn('[TaskProofWorker] Không đọc được session file:', msg);
+    if (!isValidCredentials(parsed)) return null;
+    cachedSession = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, creds: parsed };
+    return parsed;
+  } catch {
+    if (cachedSession?.filePath === filePath) cachedSession = null;
     return null;
   }
 }
@@ -37,12 +53,10 @@ export function loadSession(filePath: string = getSessionFilePath()): ZcaCredent
 export function saveSession(creds: ZcaCredentials, filePath: string = getSessionFilePath()): void {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   fs.writeFileSync(filePath, JSON.stringify(creds, null, 2), 'utf8');
-}
-
-export function deleteSession(filePath: string = getSessionFilePath()): void {
   try {
-    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
+    const stat = fs.statSync(filePath);
+    cachedSession = { filePath, mtimeMs: stat.mtimeMs, size: stat.size, creds };
   } catch {
-    // best-effort
+    cachedSession = null;
   }
 }

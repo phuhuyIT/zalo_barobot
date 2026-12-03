@@ -11,6 +11,7 @@ import {
   getWorkerDatabase,
   initTaskproofTables,
   listMissingTaskproofTables,
+  submissionsHaveInlineMemberUnique,
 } from '../../src/taskproof/records/store';
 import {
   TASKPROOF_SETTING_DEFAULTS,
@@ -50,8 +51,15 @@ describe('task-proof schema (Step 2)', () => {
       }>
     ).map((row) => row.name);
     expect(indexes).toEqual(
-      expect.arrayContaining(['idx_tasks_short_code', 'idx_tasks_open', 'idx_task_group_picks_admin'])
+      expect.arrayContaining([
+        'idx_tasks_open',
+        'idx_tasks_created',
+        'idx_tasks_unreported',
+        'idx_submissions_task_uid',
+        'idx_task_group_picks_admin',
+      ])
     );
+    expect(indexes).not.toContain('idx_tasks_short_code');
     const tables = (
       db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as Array<{ name: string }>
     ).map((row) => row.name);
@@ -64,8 +72,9 @@ describe('task-proof schema (Step 2)', () => {
     expect(Number(db.pragma('user_version', { simple: true }))).toBe(0);
   });
 
-  it('enforces unique short_code and unique (task_id, uid_from)', () => {
+  it('enforces unique short_code and allows two group proofs for one member', () => {
     initTaskproofTables(db);
+    expect(submissionsHaveInlineMemberUnique(db)).toBe(false);
     db.prepare(
       `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
         link, reference_text, required_count, deadline, status, created_at)
@@ -86,14 +95,76 @@ describe('task-proof schema (Step 2)', () => {
       `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, stored_path, match_score, created_at)
        VALUES ('s1', 't1', 'u1', 'A', 'https://img', '/data/proofs/t1/s1.jpg', 0.9, 0)`
     ).run();
-    expect(() =>
-      db
-        .prepare(
-          `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, match_score, created_at)
-           VALUES ('s2', 't1', 'u1', 'A', 'https://img', 0.8, 1)`
-        )
-        .run()
-    ).toThrow();
+    db.prepare(
+      `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, match_score, created_at)
+       VALUES ('s2', 't1', 'u1', 'A', 'https://img', 0.8, 1)`
+    ).run();
+    const rows = db.prepare(`SELECT id, verdict FROM submissions WHERE task_id = 't1' ORDER BY id`).all();
+    expect(rows).toEqual([
+      { id: 's1', verdict: null },
+      { id: 's2', verdict: null },
+    ]);
+  });
+
+  it('rebuilds a legacy submissions table and keeps its rows', () => {
+    db.exec(`
+      CREATE TABLE tasks (
+        id TEXT PRIMARY KEY,
+        short_code TEXT NOT NULL UNIQUE,
+        official_chat_id TEXT NOT NULL,
+        zca_group_id TEXT,
+        report_group_id TEXT NOT NULL,
+        link TEXT NOT NULL,
+        reference_text TEXT NOT NULL,
+        required_count INTEGER NOT NULL,
+        deadline INTEGER NOT NULL,
+        status TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+      CREATE TABLE submissions (
+        id TEXT PRIMARY KEY,
+        task_id TEXT NOT NULL,
+        uid_from TEXT NOT NULL,
+        display_name TEXT NOT NULL,
+        image_url TEXT NOT NULL,
+        stored_path TEXT,
+        match_score REAL NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(task_id, uid_from)
+      );
+    `);
+    db.prepare(
+      `INSERT INTO tasks (id, short_code, official_chat_id, report_group_id, link, reference_text,
+        required_count, deadline, status, created_at)
+       VALUES ('t1', 'ABC123', 'off_1', 'rep_1', 'https://x', 'c', 1, 0, 'collecting', 0)`
+    ).run();
+    db.prepare(
+      `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, stored_path, match_score, created_at)
+       VALUES ('s1', 't1', 'u1', 'A', 'https://img', '/tmp/s1.jpg', 0.5, 9)`
+    ).run();
+    expect(submissionsHaveInlineMemberUnique(db)).toBe(true);
+
+    initTaskproofTables(db);
+
+    expect(submissionsHaveInlineMemberUnique(db)).toBe(false);
+    const row = db
+      .prepare(`SELECT id, task_id, uid_from, proof_origin, verdict, phash FROM submissions`)
+      .get();
+    expect(row).toEqual({
+      id: 's1',
+      task_id: 't1',
+      uid_from: 'u1',
+      proof_origin: 'group',
+      verdict: null,
+      phash: null,
+    });
+    db.prepare(
+      `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, match_score, created_at)
+       VALUES ('s2', 't1', 'u1', 'A', 'https://img2', 0.2, 10)`
+    ).run();
+    expect(
+      (db.prepare(`SELECT COUNT(*) AS n FROM submissions WHERE uid_from = 'u1'`).get() as { n: number }).n
+    ).toBe(2);
   });
 
   it('refuses to start when a table is missing', () => {
@@ -148,6 +219,17 @@ describe('task-proof settings reader (Step 2)', () => {
     setTaskproofSetting('default_required_count', 1, db);
     seedTaskproofSettings(db);
     expect(getTaskproofSetting('default_required_count', db)).toBe(1);
+  });
+
+  it('replaces the example admin chat id with recipients.admin', () => {
+    setTaskproofSetting('admin_official_chat_id', 'your_admin_chat_id', db);
+    saveRecipient({ key: 'admin', display_name: 'Admin', chat_id: 'c9ee54a3b3eb5ab503fa' }, db);
+    seedTaskproofSettings(db);
+    expect(getTaskproofSetting('admin_official_chat_id', db)).toBe('c9ee54a3b3eb5ab503fa');
+
+    setTaskproofSetting('admin_official_chat_id', 'kept-chat', db);
+    seedTaskproofSettings(db);
+    expect(getTaskproofSetting('admin_official_chat_id', db)).toBe('kept-chat');
   });
 
   it('falls back to default when stored JSON is the wrong type', () => {

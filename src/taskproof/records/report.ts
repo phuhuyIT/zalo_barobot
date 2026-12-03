@@ -11,7 +11,8 @@
 
 import Database from 'better-sqlite3';
 import { getDatabase } from '../../store';
-import { ZaloClient } from '../../core/zaloClient';
+import { getSharedZaloClient } from '../../core/zaloClient';
+import { withTimeout } from '../asyncTimeout';
 import { buildTokenGatedUrl, getProofDir } from '../env';
 import { deleteTaskProofDir } from './lifecycle';
 import { getTaskproofSetting } from './settings';
@@ -47,6 +48,8 @@ export interface ReportSendDeps {
   getAdminChatId?: () => string;
   /** Chỉ task này — kick ngay khi đủ quota / /dong. Cron không truyền. */
   taskId?: string;
+  /** Trần thời gian gửi báo cáo mỗi lần cron quét để không chặn các tick sau. */
+  maxDurationMs?: number;
 }
 
 export interface TaskReportResult {
@@ -71,11 +74,11 @@ export function resetReportInFlightForTests(): void {
 }
 
 function defaultSendPhoto(chatId: string, photoUrl: string, caption?: string): Promise<unknown> {
-  return new ZaloClient().sendPhoto(chatId, photoUrl, caption);
+  return getSharedZaloClient().sendPhoto(chatId, photoUrl, caption);
 }
 
 function defaultSendMessage(chatId: string, text: string): Promise<unknown> {
-  return new ZaloClient().sendMessage(chatId, text);
+  return getSharedZaloClient().sendMessage(chatId, text);
 }
 
 export function listUnreportedCompletedTasks(
@@ -114,7 +117,39 @@ export function listSubmissionsForTask(
   taskId: string,
   database?: Database.Database
 ): ReportSubmission[] {
-  return dbOf(database)
+  const db = dbOf(database);
+  const progress = db
+    .prepare(`SELECT COUNT(*) AS n FROM task_member_progress WHERE task_id = ?`)
+    .get(taskId) as { n: number };
+  if (Number(progress?.n || 0) > 0) {
+    return db
+      .prepare(
+        `SELECT id, uid_from, display_name, image_url, stored_path, match_score, created_at
+         FROM (
+           SELECT s.id, s.uid_from, s.display_name, s.image_url, s.stored_path, s.match_score, s.created_at,
+                  ROW_NUMBER() OVER (
+                    PARTITION BY s.uid_from
+                    ORDER BY s.created_at ASC, s.id ASC
+                  ) AS proof_rank
+           FROM submissions s
+           JOIN task_member_progress p
+             ON p.task_id = s.task_id AND p.uid_from = s.uid_from AND p.is_completed = 1
+           JOIN tasks t ON t.id = s.task_id
+           WHERE s.task_id = ?
+             AND s.proof_origin = 'group'
+             AND (s.verdict = 'PASS' OR s.verdict IS NULL)
+             AND (
+               (s.detected_like = 1 AND instr(t.required_actions, '"like"') > 0)
+               OR (s.detected_cmt = 1 AND instr(t.required_actions, '"cmt"') > 0)
+               OR (s.detected_share = 1 AND instr(t.required_actions, '"share"') > 0)
+             )
+         )
+         WHERE proof_rank <= 3
+         ORDER BY uid_from ASC, created_at ASC`
+      )
+      .all(taskId) as ReportSubmission[];
+  }
+  return db
     .prepare(
       `SELECT id, uid_from, display_name, image_url, stored_path, match_score, created_at
        FROM submissions WHERE task_id = ? ORDER BY created_at ASC`
@@ -131,20 +166,6 @@ function isHttpsUrl(url: string): boolean {
 }
 
 const SEND_PHOTO_TIMEOUT_MS = 15_000;
-
-async function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      promise,
-      new Promise<T>((_, reject) => {
-        timer = setTimeout(() => reject(new Error(label)), ms);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
 
 async function sendOneProofPhoto(
   chatId: string,
@@ -241,9 +262,16 @@ function markReported(
   taskId: string,
   now: number,
   proofDir: string
-): void {
-  db.prepare(`UPDATE tasks SET reported_at = ? WHERE id = ?`).run(now, taskId);
+): boolean {
+  const result = db
+    .prepare(
+      `UPDATE tasks SET reported_at = ?
+       WHERE id = ? AND status = 'completed' AND reported_at IS NULL`
+    )
+    .run(now, taskId);
+  if (Number(result.changes || 0) === 0) return false;
   deleteTaskProofDir(taskId, proofDir);
+  return true;
 }
 
 function alreadyReportedResult(task: UnreportedTask): TaskReportResult {
@@ -328,7 +356,8 @@ async function sendTaskCompletionReportOnce(
     };
   }
 
-  markReported(db, task.id, now(), proofDir);
+  const marked = markReported(db, task.id, now(), proofDir);
+  if (!marked) return alreadyReportedResult(task);
   await notifyAdminReported(adminChatId, task, sendMessage);
   return {
     taskId: task.id,
@@ -350,7 +379,12 @@ export async function reportUnreportedCompletedTasks(
 ): Promise<TaskReportResult[]> {
   const db = dbOf(database);
   const results: TaskReportResult[] = [];
+  const startedAt = Date.now();
   for (const task of listUnreportedCompletedTasks(db, deps.taskId)) {
+    if (deps.maxDurationMs && Date.now() - startedAt >= deps.maxDurationMs) {
+      console.warn(`[TaskProof] Hết ngân sách ${deps.maxDurationMs}ms báo cáo trong tick — phần còn lại chạy ở tick sau.`);
+      break;
+    }
     try {
       results.push(await sendTaskCompletionReport(task, db, deps));
     } catch (err: unknown) {

@@ -7,8 +7,10 @@
  * short_code phải đúng 6 [A-Z0-9] — không nhận UUID.
  */
 
+import { parseTaskSpec } from '../actionParser';
 import {
   firstFacebookPostUrl,
+  normalizeFacebookUrl,
   parseFacebookPostUrl,
 } from './facebookUrl';
 import {
@@ -27,9 +29,11 @@ export const TASK_NOT_FACEBOOK =
 
 const COMMAND_NAMES: TaskproofCommandName[] = [
   'tasks',
+  'suatask',
   'task',
   'nhac',
   'lienket',
+  'engine',
   'dong',
   'huy',
   'quet',
@@ -68,12 +72,16 @@ export function stripLeadingMention(text: string): string {
     .trim();
 }
 
+const COMMAND_MATCHERS = COMMAND_NAMES.map((command) => ({
+  command,
+  re: new RegExp(`(?:^|[\\n\\r])[ \\t]*(/${command})(?=\\s|$)`, 'im'),
+}));
+
 function detectCommand(rawText: string): { command: TaskproofCommandName; rest: string } | null {
   const cleaned = stripLeadingMention(rawText).replace(/^\uFEFF/, '');
   if (!cleaned.trim()) return null;
   // /tasks trước /task. Cho phép lệnh sau vài dòng (Zalo thẻ xem trước).
-  for (const command of COMMAND_NAMES) {
-    const re = new RegExp(`(?:^|[\\n\\r])[ \\t]*(/${command})(?=\\s|$)`, 'im');
+  for (const { command, re } of COMMAND_MATCHERS) {
     const match = re.exec(cleaned);
     if (!match) continue;
     const token = match[1];
@@ -104,11 +112,11 @@ export function parseDeadlineToUtcMs(raw: string): number | null {
     /^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2}):(\d{2})$/
   );
 
-  let year = 0;
-  let month = 0;
-  let day = 0;
-  let hour = 0;
-  let minute = 0;
+  let year: number;
+  let month: number;
+  let day: number;
+  let hour: number;
+  let minute: number;
 
   if (dmyHm) {
     day = Number(dmyHm[1]);
@@ -245,6 +253,24 @@ function parseOptionalSoLuong(soLuongRaw: string): OptionalNumberParse {
   return { ok: true, value: parsed };
 }
 
+function withActionSpec(
+  rest: string,
+  fields: ParsedTaskFields,
+  askIfMissing: boolean
+): ParsedTaskFields {
+  const spec = parseTaskSpec(rest);
+  const urlInfo = normalizeFacebookUrl(fields.link);
+  const locked = Boolean(spec.postType);
+  const postType = spec.postType ?? (urlInfo?.isVideoUrl ? 'video' : 'image');
+  const actions = spec.actions.length > 0 ? spec.actions : null;
+  return {
+    ...fields,
+    actions: askIfMissing ? actions : (actions ?? ['like']),
+    postType,
+    postTypeLocked: locked,
+  };
+}
+
 function parseTaskFields(rest: string, inbound: WebhookInbound): ParseCommandResult {
   const labeled = extractLabeledFields(rest);
   const commandText = inbound.commandText || rest;
@@ -279,26 +305,34 @@ function parseTaskFields(rest: string, inbound: WebhookInbound): ParseCommandRes
           'Không đọc được Link. Thêm `Link: https://...` hoặc dán URL vào lệnh (kể cả khi Zalo đổi thành thẻ xem trước).',
       };
     }
-    const fields: ParsedTaskFields = {
-      link: anyLink,
-      caption: labeledCaption,
-      requiredCount: soLuong.value,
-      deadlineUtcMs: deadline.value,
-      reportGroupId,
-      needsSampleImage: false,
-    };
+    const fields = withActionSpec(
+      rest,
+      {
+        link: anyLink,
+        caption: labeledCaption,
+        requiredCount: soLuong.value,
+        deadlineUtcMs: deadline.value,
+        reportGroupId,
+        needsSampleImage: false,
+      },
+      false
+    );
     return { ok: true, found: true, command: 'task', fields };
   }
 
   if (facebookUrl) {
-    const fields: ParsedTaskFields = {
-      link: facebookUrl,
-      caption: '',
-      requiredCount: soLuong.value,
-      deadlineUtcMs: deadline.value,
-      reportGroupId,
-      needsSampleImage: true,
-    };
+    const fields = withActionSpec(
+      rest,
+      {
+        link: facebookUrl,
+        caption: '',
+        requiredCount: soLuong.value,
+        deadlineUtcMs: deadline.value,
+        reportGroupId,
+        needsSampleImage: true,
+      },
+      true
+    );
     return { ok: true, found: true, command: 'task', fields };
   }
 
@@ -436,6 +470,61 @@ function parseQuet(rest: string): ParseCommandResult {
   return { ok: true, found: true, command: 'quet', shortCode, count };
 }
 
+function parseSuatask(rest: string): ParseCommandResult {
+  const parts = rest.split(/\s+/).filter(Boolean);
+  const token = (parts[0] || '').replace(/^#/, '');
+  if (isUuid(token)) {
+    return {
+      ok: false,
+      found: true,
+      command: 'suatask',
+      error: 'Không dùng UUID. Mã task là đúng 6 ký tự [A-Z0-9].',
+    };
+  }
+  const shortCode = normalizeShortCode(token);
+  if (!shortCode) {
+    return {
+      ok: false,
+      found: true,
+      command: 'suatask',
+      error: 'Dùng `/suatask ABC123 like cmt` hoặc `/suatask ABC123 full`.',
+    };
+  }
+  const spec = parseTaskSpec(parts.slice(1).join(' '));
+  if (spec.actions.length === 0 && !spec.postType) {
+    return {
+      ok: false,
+      found: true,
+      command: 'suatask',
+      error: 'Thiếu việc cần sửa. Ví dụ: `/suatask ABC123 like cmt` hoặc `/suatask ABC123 video`.',
+    };
+  }
+  return {
+    ok: true,
+    found: true,
+    command: 'suatask',
+    shortCode,
+    actions: spec.actions,
+    postType: spec.postType,
+  };
+}
+
+function parseEngine(rest: string): ParseCommandResult {
+  if (!rest.trim()) {
+    return { ok: true, found: true, command: 'engine', mode: null };
+  }
+  const mode = rest.trim().toLowerCase();
+  if (mode === 'hybrid' || mode === 'sift') {
+    return { ok: true, found: true, command: 'engine', mode };
+  }
+  return {
+    ok: false,
+    found: true,
+    command: 'engine',
+    error: 'Dùng `/engine`, `/engine hybrid`, hoặc `/engine sift`.',
+  };
+}
+
 function parseLienket(rest: string): ParseCommandResult {
   if (!rest) {
     return { ok: true, found: true, command: 'lienket', method: 'A', zcaGroupId: null };
@@ -484,6 +573,10 @@ export function parseTaskproofCommand(inbound: WebhookInbound): ParseCommandResu
       return parseQuet(detected.rest);
     case 'lienket':
       return parseLienket(detected.rest);
+    case 'suatask':
+      return parseSuatask(detected.rest);
+    case 'engine':
+      return parseEngine(detected.rest);
     default:
       return { ok: false, found: false };
   }

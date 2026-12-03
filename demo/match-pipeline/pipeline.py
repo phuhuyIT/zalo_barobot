@@ -355,12 +355,14 @@ def _tile_ncc(left: np.ndarray, right: np.ndarray) -> float:
     return float(np.dot(left, right) / denom) if denom > 1e-6 else 0.0
 
 
-def grid_check(ref: dict, sub: dict, M: np.ndarray, signal: str = "gray") -> dict:
+def grid_check(
+    ref: dict, sub: dict, M: np.ndarray, signal: str = "gray", include_warped: bool = True
+) -> dict:
     """B3 on one warp. signal='gray' is the old baseline; 'sobel' is the edge grid."""
     h, w = ref["gray"].shape
     flags = cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP
     warped = cv2.warpAffine(sub["gray"], M, (w, h), flags=flags)
-    warped_c = cv2.warpAffine(sub["img"], M, (w, h), flags=flags)
+    warped_c = cv2.warpAffine(sub["img"], M, (w, h), flags=flags) if include_warped else None
     mask = cv2.warpAffine(
         np.full(sub["gray"].shape, 255, np.uint8), M, (w, h),
         flags=cv2.INTER_NEAREST | cv2.WARP_INVERSE_MAP,
@@ -371,7 +373,14 @@ def grid_check(ref: dict, sub: dict, M: np.ndarray, signal: str = "gray") -> dic
         a = _sobel_mag(cv2.resize(ref["gray"], (sw, sh), interpolation=cv2.INTER_AREA))
         b = _sobel_mag(cv2.resize(warped, (sw, sh), interpolation=cv2.INTER_AREA))
     else:
-        a = cv2.GaussianBlur(cv2.medianBlur(cv2.resize(ref["gray"], (sw, sh), interpolation=cv2.INTER_AREA), 5), (5, 5), 0).astype(np.float32)
+        a = ref.get("grid_gray")
+        if a is None:
+            a = cv2.GaussianBlur(
+                cv2.medianBlur(cv2.resize(ref["gray"], (sw, sh), interpolation=cv2.INTER_AREA), 5),
+                (5, 5),
+                0,
+            ).astype(np.float32)
+            ref["grid_gray"] = a
         b = cv2.GaussianBlur(cv2.medianBlur(cv2.resize(warped, (sw, sh), interpolation=cv2.INTER_AREA), 5), (5, 5), 0).astype(np.float32)
     mk = cv2.resize(mask, (sw, sh), interpolation=cv2.INTER_AREA) > 200
     n = TH["grid_n"]
@@ -421,12 +430,6 @@ def decide(loc: dict, grid: dict | None) -> str:
         and loc["inliers"] >= 7
     )
     if pose_ok and grid is not None:
-        if grid["score"] >= TH["pass_grid"]:
-            return "PASS"
-        if grid["score"] >= TH["review_grid"]:
-            return "REVIEW"
-        return "FAIL"
-    if loc["ok"] and grid is not None:
         if grid["score"] >= TH["pass_grid"]:
             return "PASS"
         if grid["score"] >= TH["review_grid"]:

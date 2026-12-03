@@ -120,6 +120,17 @@ export function createWorkerApp(deps: WorkerAppDeps = {}): Express {
     res.status(result.httpStatus).json(result.body);
   });
 
+  app.post('/internal/taskproof/engine-mode', async (req, res) => {
+    if (rejectIfInvalidInternalKey(req, res)) return;
+    try {
+      const result = await runtimeOf().applyEngineMode();
+      res.json(result);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(503).json({ error: message });
+    }
+  });
+
   return app;
 }
 

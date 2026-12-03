@@ -92,6 +92,13 @@ export async function getWorkerStatus(): Promise<{ status: number; json: Record<
   return workerFetch('GET', '/internal/taskproof/status');
 }
 
+/** Process 1 đã ghi taskproof_engine. Worker đọc DB rồi bật hoặc tắt SIFT. */
+export async function postEngineMode(
+  mode: 'hybrid' | 'sift'
+): Promise<{ status: number; json: Record<string, unknown> }> {
+  return workerFetch('POST', '/internal/taskproof/engine-mode', { mode });
+}
+
 /** /huy /dong: worker xét logout nếu không còn task liên kết mở. */
 export async function postMaybeStop(): Promise<{ status: number; json: Record<string, unknown> }> {
   return workerFetch('POST', '/internal/taskproof/maybe-stop');

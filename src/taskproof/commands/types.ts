@@ -6,6 +6,8 @@
  * zca_group_id không lấy từ webhook — chỉ có sau /lienket.
  */
 
+import { ActionType } from '../actionParser';
+
 export type TaskproofCommandName =
   | 'task'
   | 'tasks'
@@ -13,7 +15,9 @@ export type TaskproofCommandName =
   | 'lienket'
   | 'dong'
   | 'huy'
-  | 'quet';
+  | 'quet'
+  | 'suatask'
+  | 'engine';
 
 export interface WebhookInbound {
   eventName: string;
@@ -40,6 +44,10 @@ export interface ParsedTaskFields {
   reportGroupId: string;
   /** true: link Facebook chưa có Caption — chờ ảnh mẫu. */
   needsSampleImage?: boolean;
+  /** null = chưa chọn, wizard hỏi. */
+  actions?: ActionType[] | null;
+  postType?: 'image' | 'video';
+  postTypeLocked?: boolean;
 }
 
 export type ParseCommandResult =
@@ -50,5 +58,14 @@ export type ParseCommandResult =
   | { ok: true; found: true; command: 'quet'; shortCode: string; count: number }
   | { ok: true; found: true; command: 'lienket'; method: 'A'; zcaGroupId: null }
   | { ok: true; found: true; command: 'lienket'; method: 'B'; zcaGroupId: string }
+  | {
+      ok: true;
+      found: true;
+      command: 'suatask';
+      shortCode: string;
+      actions: ActionType[];
+      postType?: 'image' | 'video';
+    }
+  | { ok: true; found: true; command: 'engine'; mode: 'hybrid' | 'sift' | null }
   | { ok: false; found: false }
   | { ok: false; found: true; command?: TaskproofCommandName; error: string };

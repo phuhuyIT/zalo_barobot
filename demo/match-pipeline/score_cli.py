@@ -1,9 +1,9 @@
-"""Score one member screenshot against one sample image.
+"""Score one member screenshot against one or more sample images.
 
 One-shot: ``score_cli.py <reference> <query>`` prints one JSON object.
 ``score_cli.py --serve`` reads one JSON request per line and writes one JSON
-result per line. The worker keeps that process alive and reuses prepared
-sample features.
+result per line. Supports single ``{"reference": ..., "query": ...}`` and batch
+``{"references": [...], "query": ...}`` (extracting query SIFT features once).
 """
 from __future__ import annotations
 
@@ -19,6 +19,11 @@ import cv2
 from pipeline import W0, auto_crop, decide, grid_check, load_bgr_capped, localize, sift_bgr
 
 REF_CACHE_LIMIT = 8
+
+try:
+    _LIBC = ctypes.CDLL("libc.so.6")
+except OSError:
+    _LIBC = None
 
 
 def score_max_edge() -> int:
@@ -89,34 +94,60 @@ def _cache_key(path: str) -> tuple:
 
 
 def prepare_reference(path: str) -> dict:
-    return _cropped_features(path)
+    feat = _cropped_features(path)
+    feat.pop("img", None)
+    return feat
 
 
 def prepare_query(path: str) -> dict:
     return _cropped_features(path)
 
 
-def score_paths(reference: str, query: str, cache: ReferenceCache | None = None) -> dict:
-    store = cache if cache is not None else ReferenceCache(limit=1)
+def _score_against_cached_ref(ref: dict, sub: dict) -> dict:
+    loc = localize(ref, sub)
+    grid = grid_check(ref, sub, loc["M"], "gray", include_warped=False) if loc["M"] is not None else None
+    score = 0.0 if grid is None else float(grid["score"])
+    return {"score": round(score, 4), "decision": decide(loc, grid)}
+
+
+def _get_or_prepare_ref(reference: str, store: ReferenceCache) -> dict:
     key = _cache_key(reference)
     ref = store.get(key)
     if ref is None:
         ref = prepare_reference(reference)
         store.put(key, ref)
+    return ref
+
+
+def score_paths(reference: str, query: str, cache: ReferenceCache | None = None) -> dict:
+    store = cache if cache is not None else ReferenceCache(limit=1)
+    ref = _get_or_prepare_ref(reference, store)
     sub = prepare_query(query)
-    loc = localize(ref, sub)
-    grid = grid_check(ref, sub, loc["M"], "gray") if loc["M"] is not None else None
+    res = _score_against_cached_ref(ref, sub)
     del sub
-    score = 0.0 if grid is None else float(grid["score"])
-    return {"score": round(score, 4), "decision": decide(loc, grid)}
+    return res
+
+
+def score_batch_paths(references: list[str], query: str, cache: ReferenceCache) -> dict:
+    sub = prepare_query(query)
+    results = []
+    for reference in references:
+        try:
+            ref = _get_or_prepare_ref(reference, cache)
+            results.append(_score_against_cached_ref(ref, sub))
+        except Exception as exc:
+            results.append({"error": str(exc)})
+    del sub
+    return {"results": results}
 
 
 def _release_heap() -> None:
     gc.collect()
-    try:
-        ctypes.CDLL("libc.so.6").malloc_trim(0)
-    except (OSError, AttributeError):
-        return
+    if _LIBC is not None:
+        try:
+            _LIBC.malloc_trim(0)
+        except AttributeError:
+            return
 
 
 def serve() -> None:
@@ -129,11 +160,19 @@ def serve() -> None:
             continue
         try:
             req = json.loads(text)
-            reference = req["reference"]
-            query = req["query"]
-            if not isinstance(reference, str) or not isinstance(query, str):
-                raise ValueError("reference and query must be paths")
-            result = score_paths(reference, query, cache)
+            query = req.get("query")
+            if not isinstance(query, str):
+                raise ValueError("query must be a path")
+            references = req.get("references")
+            if isinstance(references, list):
+                if not all(isinstance(r, str) for r in references):
+                    raise ValueError("references must be paths")
+                result = score_batch_paths(references, query, cache)
+            else:
+                reference = req.get("reference")
+                if not isinstance(reference, str):
+                    raise ValueError("reference and query must be paths")
+                result = score_paths(reference, query, cache)
         except Exception as exc:  # one bad photo must not kill the process
             result = {"error": str(exc)}
         sys.stdout.write(json.dumps(result) + "\n")

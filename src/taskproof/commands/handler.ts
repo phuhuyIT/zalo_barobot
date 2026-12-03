@@ -6,8 +6,10 @@
  * /lienket vẫn gõ trong nhóm. Worker đối chiếu ảnh, nhắc, và báo cáo.
  */
 
-import { ZaloClient } from '../../core/zaloClient';
+import { getSharedZaloClient } from '../../core/zaloClient';
 import { getDatabase } from '../../store';
+import { ACTION_LABELS, parseTaskSpec } from '../actionParser';
+import { formatEngineReply } from '../engineMode';
 import {
   GROUP_COMMAND_HINT,
   LIENKET_IN_GROUP_HINT,
@@ -27,7 +29,8 @@ import {
 } from '../groupPick';
 import { cancelTask, completeTask } from '../records/lifecycle';
 import { kickTaskCompletionReport, TaskReportResult } from '../records/report';
-import { getTaskproofSetting } from '../records/settings';
+import { getTaskproofSetting, setTaskproofSetting } from '../records/settings';
+import { updateTaskConfig } from '../records/taskEditor';
 import {
   formatTasksListReply,
   insertNewTask,
@@ -39,6 +42,7 @@ import {
 import { historyFetchCount } from '../quet';
 import {
   postEnsureListening,
+  postEngineMode,
   postLinkGroup,
   postMaybeStop,
   postRemind,
@@ -46,14 +50,17 @@ import {
   EnsureListeningResponse,
 } from '../http/workerClient';
 import {
+  ACTIONS_ASK_REPLY,
   clearSamplePending,
   downloadSampleImage,
   getOpenSample,
   SAMPLE_ASK_REPLY,
+  sampleAskReply,
   SAMPLE_CAPTION_FALLBACK,
   SAMPLE_DOWNLOAD_FAIL_REPLY,
   SAMPLE_NEED_PHOTO_REPLY,
   saveAwaitingSample,
+  updatePendingActions,
   updateSampleCaption,
   writeAcceptedSample,
 } from '../sampleCaption';
@@ -62,7 +69,9 @@ import { isUnsupportedEvent, redactSecrets } from './payload';
 import { getTaskByExactShortCode, TaskShortCodeRow } from './shortCode';
 import { ParseCommandResult, ParsedTaskFields, WebhookInbound } from './types';
 
-export { SAMPLE_ASK_REPLY, SAMPLE_CAPTION_FALLBACK, SAMPLE_NEED_PHOTO_REPLY };
+export { ACTIONS_ASK_REPLY, SAMPLE_ASK_REPLY, SAMPLE_CAPTION_FALLBACK, SAMPLE_NEED_PHOTO_REPLY };
+
+const RESEND_SAMPLE_PHOTO = `${ACTIONS_ASK_REPLY}\nGửi lại ảnh sau khi chọn việc cần làm.`;
 
 export {
   GROUP_COMMAND_HINT,
@@ -96,11 +105,13 @@ export interface TaskproofCommandDeps {
   now?: () => number;
   downloadSampleImage?: (url: string) => Promise<Buffer | null>;
   maybeStop?: () => Promise<unknown>;
+  postEngineMode?: (
+    mode: 'hybrid' | 'sift'
+  ) => Promise<{ status: number; json?: Record<string, unknown> }>;
 }
 
 function defaultSendMessage(chatId: string, text: string): Promise<unknown> {
-  const zalo = new ZaloClient();
-  return zalo.sendMessage(chatId, text);
+  return getSharedZaloClient().sendMessage(chatId, text);
 }
 
 function defaultLookupTask(shortCode: string): TaskShortCodeRow | null {
@@ -668,6 +679,9 @@ async function sendSamplePicker(
       deadlineUtcMs: pending.deadline > 0 ? pending.deadline : null,
       reportGroupId: pending.reportGroupId,
       needsSampleImage: false,
+      actions: pending.requiredActions,
+      postType: pending.postType ?? undefined,
+      postTypeLocked: pending.postTypeLocked,
     },
     inbound,
     deps,
@@ -735,16 +749,61 @@ async function handleTaskCreate(
       deadline: fields.deadlineUtcMs && fields.deadlineUtcMs > 0 ? fields.deadlineUtcMs : 0,
       reportGroupId: fields.reportGroupId,
       now,
+      requiredActions: fields.actions ?? null,
+      postType: fields.postType ?? null,
+      postTypeLocked: Boolean(fields.postTypeLocked),
     });
+    const actionsReady = Boolean(fields.actions && fields.actions.length > 0);
+    if (!actionsReady) {
+      const photoAttached = isSampleImageMessage(inbound) && Boolean(inboundPhotoUrl(inbound));
+      await deps.sendMessage(inbound.chatId, photoAttached ? RESEND_SAMPLE_PHOTO : ACTIONS_ASK_REPLY);
+      return;
+    }
     if (isSampleImageMessage(inbound) && inboundPhotoUrl(inbound)) {
       await acceptSamplePhoto(inbound, deps);
       return;
     }
-    await deps.sendMessage(inbound.chatId, SAMPLE_ASK_REPLY);
+    await deps.sendMessage(inbound.chatId, sampleAskReply(fields.actions ?? null));
     return;
   }
 
   await placeOrPickGroups(fields, inbound, deps);
+}
+
+async function maybeAnswerActions(
+  inbound: WebhookInbound,
+  deps: TaskproofCommandDeps
+): Promise<boolean> {
+  const now = (deps.now ?? Date.now)();
+  const pending = getOpenSample(inbound.chatId, now);
+  if (!pending || (pending.requiredActions && pending.requiredActions.length > 0)) return false;
+  if (isSampleImageMessage(inbound)) {
+    await deps.sendMessage(inbound.chatId, RESEND_SAMPLE_PHOTO);
+    return true;
+  }
+  const text = (inbound.commandText || inbound.text || '').trim();
+  if (!text || text.startsWith('/')) return false;
+  const spec = parseTaskSpec(text);
+  if (spec.actions.length === 0) {
+    if (spec.postType) {
+      updatePendingActions(inbound.chatId, [], spec.postType, true, now);
+    }
+    await deps.sendMessage(inbound.chatId, ACTIONS_ASK_REPLY);
+    return true;
+  }
+  const updated = updatePendingActions(
+    inbound.chatId,
+    spec.actions,
+    spec.postType ?? pending.postType,
+    Boolean(spec.postType) || pending.postTypeLocked,
+    now
+  );
+  if (!updated) {
+    await deps.sendMessage(inbound.chatId, 'Hết hạn chờ ảnh mẫu. Gõ /task <link> lại.');
+    return true;
+  }
+  await deps.sendMessage(inbound.chatId, sampleAskReply(updated.requiredActions));
+  return true;
 }
 
 async function maybeReviseSample(
@@ -904,6 +963,73 @@ async function handleHuy(
   });
 }
 
+async function handleSuatask(
+  inbound: WebhookInbound,
+  parsed: Extract<ParseCommandResult, { ok: true; command: 'suatask' }>,
+  deps: TaskproofCommandDeps
+): Promise<void> {
+  const lookupTask = deps.lookupTask ?? defaultLookupTask;
+  const code = parsed.shortCode;
+  const task = lookupTask(code);
+  if (!task) {
+    await deps.sendMessage(
+      inbound.chatId,
+      `Không tìm thấy mã ${code}. Mã phải đúng 6 ký tự [A-Z0-9], không dùng UUID.`
+    );
+    return;
+  }
+  try {
+    const result = updateTaskConfig(task.id, {
+      newActions: parsed.actions.length > 0 ? parsed.actions : undefined,
+      newPostType: parsed.postType,
+    });
+    const actions = result.finalActions.map((action) => ACTION_LABELS[action]).join(', ');
+    const kind = result.finalPostType === 'video' ? 'video' : 'ảnh';
+    const lines = [
+      `Đã sửa task ${code}: ${actions}. Loại bài: ${kind}.`,
+      `Đủ việc: ${result.completedCount}. Còn thiếu: ${result.incompleteCount}.`,
+    ];
+    if (result.reopened) {
+      lines.push('Chưa đủ số người và báo cáo chưa gửi. Task mở lại, đang thu.');
+    }
+    await deps.sendMessage(inbound.chatId, lines.join('\n'));
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    await deps.sendMessage(
+      inbound.chatId,
+      msg === 'Task not found' ? `Không tìm thấy mã ${code}.` : msg
+    );
+  }
+}
+
+async function handleEngine(
+  inbound: WebhookInbound,
+  parsed: Extract<ParseCommandResult, { ok: true; command: 'engine' }>,
+  deps: TaskproofCommandDeps
+): Promise<void> {
+  const stored = getTaskproofSetting('taskproof_engine');
+  const current = stored === 'sift' ? 'sift' : 'hybrid';
+  if (!parsed.mode) {
+    await deps.sendMessage(inbound.chatId, formatEngineReply(current, false));
+    return;
+  }
+  const changed = current !== parsed.mode;
+  setTaskproofSetting('taskproof_engine', parsed.mode);
+  const notify = deps.postEngineMode ?? postEngineMode;
+  let extra = '';
+  try {
+    const result = await notify(parsed.mode);
+    if (result.status >= 400) {
+      extra = '\nĐã lưu trên bot. Worker chưa nhận (sẽ áp dụng khi worker chạy).';
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn('[TaskProof] /engine worker:', msg);
+    extra = '\nĐã lưu trên bot. Worker chưa nhận (sẽ áp dụng khi worker chạy).';
+  }
+  await deps.sendMessage(inbound.chatId, `${formatEngineReply(parsed.mode, changed)}${extra}`);
+}
+
 async function sendSafe(
   deps: TaskproofCommandDeps,
   chatId: string,
@@ -933,6 +1059,7 @@ export async function handleTaskproofCommand(
   if (!parsed.found) {
     if (adminDm) {
       try {
+        if (await maybeAnswerActions(inbound, deps)) return true;
         if (await maybeReviseSample(inbound, deps)) return true;
         if (await maybeHandlePickReply(inbound, deps)) return true;
       } catch (err: unknown) {
@@ -952,8 +1079,7 @@ export async function handleTaskproofCommand(
       return true;
     }
     if (!parsed.ok) {
-      const reply = formatParseReply(inbound);
-      if (reply) await sendSafe(deps, inbound.chatId, reply);
+      if (parsed.error) await sendSafe(deps, inbound.chatId, parsed.error);
       return true;
     }
     await handleLienket(inbound, parsed, deps);
@@ -1000,6 +1126,12 @@ export async function handleTaskproofCommand(
       return true;
     case 'dong':
       await handleDong(inbound, parsed, deps);
+      return true;
+    case 'suatask':
+      await handleSuatask(inbound, parsed, deps);
+      return true;
+    case 'engine':
+      await handleEngine(inbound, parsed, deps);
       return true;
     default:
       return false;

@@ -8,7 +8,7 @@
 
 import Database from 'better-sqlite3';
 import { getRecipientChatId } from '../../config';
-import { ZaloClient } from '../../core/zaloClient';
+import { getSharedZaloClient } from '../../core/zaloClient';
 import { getDatabase } from '../../store';
 import { getWorkerOrigin } from '../env';
 import { countLinkedOpenTasks } from '../records/lifecycle';
@@ -90,7 +90,7 @@ export async function notifyIfWorkerDownWithOpenTasks(
 
   const send =
     deps.sendMessage ??
-    ((chatId: string, text: string) => new ZaloClient().sendMessage(chatId, text));
+    ((chatId: string, text: string) => getSharedZaloClient().sendMessage(chatId, text));
 
   try {
     await send(adminChatId, formatWorkerDownOpenTasksMessage(openCount));

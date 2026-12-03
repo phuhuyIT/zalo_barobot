@@ -60,12 +60,16 @@ export function getWorkerOrigin(): string {
 export const QR_URL_TTL_MS = 10 * 60 * 1000;
 export const PROOF_URL_TTL_MS = 2 * 60 * 60 * 1000;
 
+export function signPathWithSecret(pathname: string, expMs: number, secret: string): string {
+  return crypto.createHmac('sha256', secret).update(`${pathname}\n${expMs}`).digest('hex');
+}
+
 export function buildTokenGatedUrl(pathname: string, ttlMs: number = PROOF_URL_TTL_MS): string {
   const base = getPublicBaseUrl();
   const secret = getInternalApiKey();
   const cleaned = pathname.startsWith('/') ? pathname : `/${pathname}`;
   if (!base || !secret) return '';
   const exp = Date.now() + ttlMs;
-  const sig = crypto.createHmac('sha256', secret).update(`${cleaned}\n${exp}`).digest('hex');
+  const sig = signPathWithSecret(cleaned, exp, secret);
   return `${base}${cleaned}?exp=${exp}&sig=${encodeURIComponent(sig)}`;
 }

@@ -6,7 +6,9 @@
  *
  * Lỗi chấm ảnh hoặc task chưa có ảnh mẫu: chưa claim, có thể thử lại.
  * Ảnh FAIL: claim, không row, không đổi task.
- * UNIQUE(task_id, uid_from) ghi đè lần nộp trước, trừ ảnh mẫu (proof_origin=sample).
+ * SIFT ghi đè ảnh group của cùng uid bằng UPDATE theo id. Không dùng
+ * ON CONFLICT(task_id, uid_from): unique đó đã bỏ để hybrid giữ 2 ảnh.
+ * Ảnh mẫu (proof_origin=sample) không bị ảnh nhóm sau ghi đè.
  * Worker không sendPhoto (T6 = official bot); đủ quota thì HTTP kick report-now.
  */
 
@@ -16,12 +18,17 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import { getProofDir } from '../env';
 import { closeTaskIfQuotaReached } from '../records/lifecycle';
-import { getTaskproofExcludeUids } from '../records/settings';
+import { getTaskproofExcludeUids, getTaskproofSetting } from '../records/settings';
 import { shouldScoreZcaGroup } from './groupMap';
+import { ingestHybridProof } from './hybridIngest';
+import type { analyzeProofAgainstSample } from './geminiVerifier';
 import { downloadProofBytes } from './imageFetch';
 import { ImageMatchCandidate, ImageScore, pickBestImageMatch, ScoreImagePair } from './imageMatch';
 import { observeMember, stripMemberId } from './memberCache';
+import { proofJpegPath } from '../records/proofPath';
 import { loadSession, ZcaCredentials } from './session';
+
+const ORIGIN_COL_CACHE = new WeakMap<Database.Database, boolean>();
 
 export interface ProofImage {
   threadId: string;
@@ -42,6 +49,13 @@ export interface ProofIngestDeps {
   /** Official bot gửi T6; worker không sendPhoto. */
   kickReport?: (taskId: string) => Promise<unknown>;
   excludeUids?: Set<string>;
+  analyzeProof?: typeof analyzeProofAgainstSample;
+  sendGroupMention?: (
+    zcaGroupId: string,
+    uid: string,
+    displayName: string,
+    text: string
+  ) => Promise<void>;
 }
 
 /** /quet: chỉ chấm một task, cho phép ảnh đã processed dưới ngưỡng. */
@@ -71,7 +85,11 @@ interface OpenTaskRow {
   created_at: number;
 }
 
-function alreadyProcessed(db: Database.Database, zcaGroupId: string, msgId: string): boolean {
+export function alreadyProcessedMessage(
+  db: Database.Database,
+  zcaGroupId: string,
+  msgId: string
+): boolean {
   const row = db
     .prepare(
       `SELECT 1 AS ok FROM processed_messages WHERE zca_group_id = ? AND msg_id = ?`
@@ -129,8 +147,12 @@ function listOpenCandidates(
 }
 
 function submissionsHaveOrigin(db: Database.Database): boolean {
+  const cached = ORIGIN_COL_CACHE.get(db);
+  if (cached !== undefined) return cached;
   const cols = db.prepare(`PRAGMA table_info(submissions)`).all() as Array<{ name: string }>;
-  return cols.some((col) => col.name === 'proof_origin');
+  const has = cols.some((col) => col.name === 'proof_origin');
+  ORIGIN_COL_CACHE.set(db, has);
+  return has;
 }
 
 function findExistingSubmission(
@@ -150,10 +172,14 @@ function findExistingSubmission(
     | undefined;
 }
 
-function writeProofFile(proofDir: string, taskId: string, submissionId: string, buf: Buffer): string {
-  const dir = path.join(proofDir, taskId);
-  fs.mkdirSync(dir, { recursive: true });
-  const storedPath = path.join(dir, `${submissionId}.jpg`);
+export function writeProofFile(
+  proofDir: string,
+  taskId: string,
+  submissionId: string,
+  buf: Buffer
+): string {
+  const storedPath = proofJpegPath(proofDir, taskId, submissionId);
+  fs.mkdirSync(path.dirname(storedPath), { recursive: true });
   fs.writeFileSync(storedPath, buf);
   return storedPath;
 }
@@ -171,16 +197,26 @@ function upsertSubmission(
     createdAt: number;
   }
 ): void {
+  const updated = db
+    .prepare(
+      `UPDATE submissions
+       SET display_name = ?, image_url = ?, stored_path = ?, match_score = ?, created_at = ?
+       WHERE id = ? AND task_id = ? AND proof_origin = 'group'`
+    )
+    .run(
+      row.displayName,
+      row.imageUrl,
+      row.storedPath,
+      row.matchScore,
+      row.createdAt,
+      row.id,
+      row.taskId
+    );
+  if (Number(updated.changes || 0) > 0) return;
   db.prepare(
     `INSERT INTO submissions
-       (id, task_id, uid_from, display_name, image_url, stored_path, match_score, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(task_id, uid_from) DO UPDATE SET
-       display_name = excluded.display_name,
-       image_url = excluded.image_url,
-       stored_path = excluded.stored_path,
-       match_score = excluded.match_score,
-       created_at = excluded.created_at`
+       (id, task_id, uid_from, display_name, image_url, stored_path, match_score, created_at, proof_origin)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'group')`
   ).run(
     row.id,
     row.taskId,
@@ -199,6 +235,9 @@ export async function ingestProofImage(
   deps: ProofIngestDeps = {},
   opts: ProofIngestOptions = {}
 ): Promise<ProofIngestResult> {
+  if (getTaskproofSetting('taskproof_engine', db) === 'hybrid') {
+    return ingestHybridProof(db, image, deps, opts);
+  }
   const now = deps.now ?? Date.now;
   const proofDir = deps.proofDir ?? getProofDir();
   const newId = deps.newId ?? (() => crypto.randomUUID());
@@ -225,7 +264,7 @@ export async function ingestProofImage(
   if (opts.skipIfAlreadySubmitted && opts.onlyTaskId && findExistingSubmission(db, opts.onlyTaskId, uidFrom)) {
     return { outcome: 'skipped', reason: 'already_submitted' };
   }
-  if (!opts.ignoreProcessed && alreadyProcessed(db, zcaGroupId, msgId)) {
+  if (!opts.ignoreProcessed && alreadyProcessedMessage(db, zcaGroupId, msgId)) {
     return { outcome: 'skipped', reason: 'already_processed' };
   }
 

@@ -195,16 +195,16 @@ async function cancelBody(res: Response): Promise<void> {
   }
 }
 
-async function readLimitedBytes(res: Response): Promise<Buffer | null> {
+async function readLimitedBytes(res: Response, signal?: AbortSignal): Promise<Buffer | null> {
   const declared = Number(res.headers.get('content-length') || 0);
   if (Number.isFinite(declared) && declared > MAX_PROOF_BYTES) {
     console.warn(`[TaskProofWorker] Ảnh vượt ${MAX_PROOF_BYTES} byte, bỏ`);
     await cancelBody(res);
     return null;
   }
-  try {
-    const body = res.body;
-    if (!body || typeof body.getReader !== 'function') {
+  const body = res.body;
+  if (!body || typeof body.getReader !== 'function') {
+    try {
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.length === 0 || buf.length > MAX_PROOF_BYTES) {
         console.warn(
@@ -213,11 +213,26 @@ async function readLimitedBytes(res: Response): Promise<Buffer | null> {
         return null;
       }
       return buf;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[TaskProofWorker] Đọc bytes ảnh lỗi:', msg);
+      await cancelBody(res);
+      return null;
     }
-    const reader = body.getReader();
+  }
+  const reader = body.getReader();
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+  try {
     const chunks: Buffer[] = [];
     let total = 0;
     while (true) {
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => undefined);
+        return null;
+      }
       const { done, value } = await reader.read();
       if (done) break;
       if (!value || value.byteLength === 0) continue;
@@ -239,6 +254,8 @@ async function readLimitedBytes(res: Response): Promise<Buffer | null> {
     console.warn('[TaskProofWorker] Đọc bytes ảnh lỗi:', msg);
     await cancelBody(res);
     return null;
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
   }
 }
 
@@ -279,57 +296,59 @@ export async function downloadImageBytes(
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    let res: Response;
     try {
-      res = fetchImpl
-        ? await fetchImpl(current.url.href, {
-            headers,
-            redirect: 'manual',
-            signal: controller.signal,
-          })
-        : await httpGetPinned(current.url, current.addresses, headers, controller.signal);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.warn('[TaskProofWorker] Tải ảnh thất bại:', trimmed.slice(0, 120), msg);
-      return null;
+      let res: Response;
+      try {
+        res = fetchImpl
+          ? await fetchImpl(current.url.href, {
+              headers,
+              redirect: 'manual',
+              signal: controller.signal,
+            })
+          : await httpGetPinned(current.url, current.addresses, headers, controller.signal);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[TaskProofWorker] Tải ảnh thất bại:', trimmed.slice(0, 120), msg);
+        return null;
+      }
+
+      if (res.status >= 300 && res.status < 400) {
+        await cancelBody(res);
+        const location = res.headers.get('location');
+        if (!location) return null;
+        let next: URL;
+        try {
+          next = new URL(location, current.url);
+        } catch {
+          return null;
+        }
+        current = await resolvePublicHttpUrl(next.href, lookup);
+        if (!current) {
+          console.warn('[TaskProofWorker] Bỏ redirect ảnh (SSRF/DNS):', next.href.slice(0, 160));
+          return null;
+        }
+        continue;
+      }
+
+      if (!res.ok) {
+        await cancelBody(res);
+        console.warn(
+          `[TaskProofWorker] Tải ảnh HTTP ${res.status} host=${current.url.hostname}`
+        );
+        return null;
+      }
+      const buf = await readLimitedBytes(res, controller.signal);
+      if (!buf) return null;
+      if (looksLikeHtmlBuffer(buf) || looksLikeGifBuffer(buf)) {
+        console.warn(
+          `[TaskProofWorker] Ảnh không dùng được host=${current.url.hostname} bytes=${buf.length}`
+        );
+        return null;
+      }
+      return buf;
     } finally {
       clearTimeout(timer);
     }
-
-    if (res.status >= 300 && res.status < 400) {
-      await cancelBody(res);
-      const location = res.headers.get('location');
-      if (!location) return null;
-      let next: URL;
-      try {
-        next = new URL(location, current.url);
-      } catch {
-        return null;
-      }
-      current = await resolvePublicHttpUrl(next.href, lookup);
-      if (!current) {
-        console.warn('[TaskProofWorker] Bỏ redirect ảnh (SSRF/DNS):', next.href.slice(0, 160));
-        return null;
-      }
-      continue;
-    }
-
-    if (!res.ok) {
-      await cancelBody(res);
-      console.warn(
-        `[TaskProofWorker] Tải ảnh HTTP ${res.status} host=${current.url.hostname}`
-      );
-      return null;
-    }
-    const buf = await readLimitedBytes(res);
-    if (!buf) return null;
-    if (looksLikeHtmlBuffer(buf) || looksLikeGifBuffer(buf)) {
-      console.warn(
-        `[TaskProofWorker] Ảnh không dùng được host=${current.url.hostname} bytes=${buf.length}`
-      );
-      return null;
-    }
-    return buf;
   }
   return null;
 }

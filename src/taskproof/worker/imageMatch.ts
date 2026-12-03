@@ -12,7 +12,7 @@
  */
 
 import { ChildProcess, spawn } from 'child_process';
-import fs from 'fs';
+import fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
@@ -55,6 +55,16 @@ interface LineWaiter {
   reject: (err: Error) => void;
 }
 
+function parseScoreEntry(parsed: { score?: unknown; decision?: unknown; error?: unknown }): ImageScore {
+  if (typeof parsed.error === 'string' && parsed.error) {
+    throw new Error(parsed.error);
+  }
+  if (typeof parsed.score !== 'number' || typeof parsed.decision !== 'string' || !parsed.decision) {
+    throw new Error('image match returned an invalid score');
+  }
+  return { score: parsed.score, decision: parsed.decision as ImageScore['decision'] };
+}
+
 class ImageMatcher {
   private child: ChildProcess | null = null;
   private spawnedKey = '';
@@ -64,7 +74,15 @@ class ImageMatcher {
   private killing: Promise<void> | null = null;
 
   score(referencePath: string, query: Buffer): Promise<ImageScore> {
-    const run = this.chain.then(() => this.scoreOnce(referencePath, query));
+    return this.enqueue(() => this.scoreOnce(referencePath, query));
+  }
+
+  scoreBatch(referencePaths: string[], query: Buffer): Promise<ImageScore[]> {
+    return this.enqueue(() => this.scoreBatchOnce(referencePaths, query));
+  }
+
+  private enqueue<T>(fn: () => Promise<T>): Promise<T> {
+    const run = this.chain.then(fn);
     this.chain = run.then(
       () => undefined,
       () => undefined
@@ -76,11 +94,24 @@ class ImageMatcher {
     await this.killChild();
   }
 
-  private async scoreOnce(referencePath: string, query: Buffer): Promise<ImageScore> {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-match-'));
+  /** Bật tiến trình SIFT khi chuyển engine sang sift. Hybrid thì gọi stop(). */
+  async warm(): Promise<void> {
+    await this.ensureChild();
+  }
+
+  private async withQueryFile<T>(query: Buffer, fn: (queryPath: string) => Promise<T>): Promise<T> {
+    const dir = await fsp.mkdtemp(path.join(os.tmpdir(), 'tp-match-'));
     const queryPath = path.join(dir, 'query.bin');
-    fs.writeFileSync(queryPath, query);
+    await fsp.writeFile(queryPath, query);
     try {
+      return await fn(queryPath);
+    } finally {
+      await fsp.rm(dir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+
+  private async scoreOnce(referencePath: string, query: Buffer): Promise<ImageScore> {
+    return this.withQueryFile(query, async (queryPath) => {
       const child = await this.ensureChild();
       const line = await this.requestLine(
         child,
@@ -101,14 +132,52 @@ class ImageMatcher {
         throw new Error('image match returned an invalid score');
       }
       return { score: parsed.score, decision: parsed.decision as ImageScore['decision'] };
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
+    });
+  }
+
+  private async scoreBatchOnce(referencePaths: string[], query: Buffer): Promise<ImageScore[]> {
+    if (referencePaths.length === 0) return [];
+    if (referencePaths.length === 1) {
+      return [await this.scoreOnce(referencePaths[0], query)];
     }
+    return this.withQueryFile(query, async (queryPath) => {
+      const child = await this.ensureChild();
+      const line = await this.requestLine(
+        child,
+        `${JSON.stringify({ references: referencePaths, query: queryPath })}\n`
+      );
+      let parsed: { results?: unknown; error?: unknown };
+      try {
+        parsed = JSON.parse(line) as { results?: unknown; error?: unknown };
+      } catch (err) {
+        await this.killChild();
+        throw err;
+      }
+      if (typeof parsed.error === 'string' && parsed.error) {
+        throw new Error(parsed.error);
+      }
+      if (!Array.isArray(parsed.results) || parsed.results.length !== referencePaths.length) {
+        await this.killChild();
+        throw new Error('image match batch returned invalid results');
+      }
+      return parsed.results.map((entry) =>
+        parseScoreEntry((entry || {}) as { score?: unknown; decision?: unknown; error?: unknown })
+      );
+    });
   }
 
   private async ensureChild(): Promise<ChildProcess> {
+    if (!siftArmed) {
+      throw new Error('SIFT is stopped while taskproof_engine is hybrid');
+    }
     const key = `${pythonBin()}\0${scriptPath()}`;
-    if (this.child && this.spawnedKey === key && this.child.exitCode === null && !this.child.killed) {
+    if (
+      this.child &&
+      this.spawnedKey === key &&
+      this.child.exitCode === null &&
+      this.child.signalCode === null &&
+      !this.child.killed
+    ) {
       return this.child;
     }
     await this.killChild();
@@ -155,6 +224,10 @@ class ImageMatcher {
 
   private requestLine(child: ChildProcess, payload: string): Promise<string> {
     return new Promise((resolve, reject) => {
+      if (!child.stdin || child.stdin.destroyed) {
+        reject(new Error('image match stdin is closed'));
+        return;
+      }
       let settled = false;
       const finish = (fn: () => void) => {
         if (settled) return;
@@ -172,7 +245,7 @@ class ImageMatcher {
         resolve: (line) => finish(() => resolve(line)),
         reject: (err) => finish(() => reject(err)),
       };
-      child.stdin?.write(payload, (err) => {
+      child.stdin.write(payload, (err) => {
         if (err) finish(() => reject(err));
       });
     });
@@ -185,26 +258,30 @@ class ImageMatcher {
     this.spawnedKey = '';
     this.stdoutChunks = [];
     this.failPending(new Error('image match stopped'));
-    if (!child || child.exitCode !== null) return Promise.resolve();
+    if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
     this.killing = new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        this.killing = null;
+        resolve();
+      };
       const timer = setTimeout(() => {
         try {
           child.kill('SIGKILL');
         } catch {
-          // already gone
+          finish();
         }
       }, 1_000);
-      child.once('exit', () => {
-        clearTimeout(timer);
-        this.killing = null;
-        resolve();
-      });
+      child.once('exit', finish);
+      child.once('close', finish);
+      child.once('error', finish);
       try {
         child.kill('SIGTERM');
       } catch {
-        clearTimeout(timer);
-        this.killing = null;
-        resolve();
+        finish();
       }
     });
     return this.killing;
@@ -212,6 +289,12 @@ class ImageMatcher {
 }
 
 const matcher = new ImageMatcher();
+/** Hybrid tắt cờ này trước khi kill, để score() không spawn lại Python. */
+let siftArmed = true;
+
+export function setSiftArmed(armed: boolean): void {
+  siftArmed = armed;
+}
 
 export function scoreImagePair(referencePath: string, query: Buffer): Promise<ImageScore> {
   return matcher.score(referencePath, query);
@@ -220,6 +303,10 @@ export function scoreImagePair(referencePath: string, query: Buffer): Promise<Im
 /** Đóng process chấm ảnh. Gọi khi worker tắt. */
 export function stopImageMatcher(): Promise<void> {
   return matcher.stop();
+}
+
+export function warmImageMatcher(): Promise<void> {
+  return matcher.warm();
 }
 
 /** PASS với điểm cao nhất. Hòa điểm giữ task tạo sớm hơn. */
@@ -231,12 +318,28 @@ export async function pickBestImageMatch(
   const ordered = [...candidates].sort(
     (a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)
   );
+  if (ordered.length === 0) return null;
+
+  const scores =
+    scorePair === scoreImagePair && ordered.length > 1
+      ? await matcher.scoreBatch(
+          ordered.map((c) => c.referencePath),
+          query
+        )
+      : await (async () => {
+          const out: ImageScore[] = [];
+          for (const candidate of ordered) {
+            out.push(await scorePair(candidate.referencePath, query));
+          }
+          return out;
+        })();
+
   let best: BestImageMatch | null = null;
-  for (const candidate of ordered) {
-    const result = await scorePair(candidate.referencePath, query);
+  for (let i = 0; i < ordered.length; i++) {
+    const result = scores[i];
     if (result.decision !== IMAGE_PASS_DECISION) continue;
     if (!best || result.score > best.result.score) {
-      best = { candidate, result };
+      best = { candidate: ordered[i], result };
     }
   }
   return best;
