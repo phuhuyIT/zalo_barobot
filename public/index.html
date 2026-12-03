@@ -12,6 +12,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
   <script>
     tailwind.config = {
       darkMode: 'class',
@@ -26,8 +28,6 @@
       },
     };
   </script>
-  <!-- Tailwind CSS CDN -->
-  <script src="https://cdn.tailwindcss.com"></script>
   <!-- Alpine.js CDN -->
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.13.5/dist/cdn.min.js"></script>
 
@@ -75,46 +75,60 @@
     body::before {
       content: "";
       position: fixed;
-      left: 0;
-      right: 0;
-      top: 0;
-      height: 320px;
+      inset: 0;
       pointer-events: none;
       z-index: 0;
       background:
-        radial-gradient(680px 280px at 8% 0%, rgba(148, 163, 184, 0.08), transparent 70%),
-        radial-gradient(560px 260px at 94% 0%, rgba(45, 212, 191, 0.07), transparent 68%);
+        radial-gradient(640px 380px at -6% -10%, rgba(214, 222, 230, 0.36), transparent 72%),
+        radial-gradient(540px 340px at 106% -12%, rgba(118, 170, 162, 0.22), transparent 70%);
     }
 
     button, input, select, textarea { font-family: inherit; }
 
-    .font-mono, .console, .console-body {
+    html body .font-mono,
+    html body .console,
+    html body .console-body {
       font-family: "JetBrains Mono", ui-monospace, monospace;
       font-variant-ligatures: none;
     }
 
     .tabular-nums { font-variant-numeric: tabular-nums; }
 
-    .liquid-glass {
-      background: rgba(24, 24, 27, 0.68);
-      backdrop-filter: blur(18px) saturate(160%);
-      -webkit-backdrop-filter: blur(18px) saturate(160%);
-      border: 1px solid rgba(255, 255, 255, 0.10);
-      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.48), inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
+    html body .liquid-glass {
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.20), rgba(255, 255, 255, 0) 16px),
+        rgba(30, 33, 38, 0.52);
+      backdrop-filter: blur(22px) saturate(170%);
+      -webkit-backdrop-filter: blur(22px) saturate(170%);
+      border-top: 1px solid rgba(255, 255, 255, 0.55);
+      border-right: 1px solid rgba(255, 255, 255, 0.16);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      border-left: 1px solid rgba(255, 255, 255, 0.16);
+      box-shadow: 0 18px 44px rgba(0, 0, 0, 0.46);
     }
 
-    .liquid-glass-subtle {
-      background: rgba(39, 39, 42, 0.42);
-      border: 1px solid rgba(255, 255, 255, 0.07);
-      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
+    html body .liquid-glass-subtle,
+    html body .panel {
+      background: rgba(39, 42, 48, 0.94);
+      border-top: 1px solid rgba(255, 255, 255, 0.42);
+      border-right: 1px solid rgba(255, 255, 255, 0.12);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+      border-left: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+      color: #F4F4F5;
     }
 
-    .modal-sheet {
-      background: rgba(24, 24, 27, 0.78);
-      backdrop-filter: blur(18px) saturate(160%);
-      -webkit-backdrop-filter: blur(18px) saturate(160%);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), inset 0 1px 0 0 rgba(255, 255, 255, 0.14);
+    html body .modal-sheet {
+      background:
+        linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0) 18px),
+        rgba(24, 26, 30, 0.78);
+      backdrop-filter: blur(22px) saturate(170%);
+      -webkit-backdrop-filter: blur(22px) saturate(170%);
+      border-top: 1px solid rgba(255, 255, 255, 0.55);
+      border-right: 1px solid rgba(255, 255, 255, 0.18);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+      border-left: 1px solid rgba(255, 255, 255, 0.18);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
     }
 
     .app-frame {
@@ -187,8 +201,9 @@
       margin-top: 12px;
       padding: 3px;
       border-radius: 999px;
-      background: rgba(0, 0, 0, 0.35);
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      background: rgba(0, 0, 0, 0.42);
+      border: 1px solid rgba(255, 255, 255, 0.10);
+      box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.55);
       overflow-x: auto;
       scroll-snap-type: x proximity;
       scrollbar-width: none;
@@ -229,9 +244,9 @@
     .seg button:hover { color: #F4F4F5; }
 
     .seg button[aria-current="page"] {
-      background: rgba(255, 255, 255, 0.08);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.08));
       color: #F4F4F5;
-      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.28);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.62), 0 1px 2px rgba(0, 0, 0, 0.35);
     }
 
     .seg button[aria-current="page"] svg { color: #38BDF8; }
@@ -276,8 +291,8 @@
     }
 
     .btn {
-      border: 1px solid rgba(255, 255, 255, 0.10);
-      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: linear-gradient(180deg, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0.04));
       color: #F4F4F5;
       border-radius: 10px;
       min-height: 36px;
@@ -286,10 +301,11 @@
       font-weight: 500;
       line-height: 1.35;
       cursor: pointer;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
       transition: transform 120ms ease;
     }
 
-    .btn:hover { background: rgba(255, 255, 255, 0.10); }
+    .btn:hover { background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.07)); }
     .btn:active { transform: scale(0.98); }
     .btn:disabled { opacity: 0.45; cursor: default; transform: none; }
 
@@ -298,6 +314,7 @@
       border-color: transparent;
       color: #082f49;
       font-weight: 600;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
     }
 
     .btn-primary:hover { background: #7dd3fc; }
@@ -335,20 +352,24 @@
     .grid > * { min-width: 0; }
     input, textarea, select { max-width: 100%; }
 
-    input::placeholder, textarea::placeholder { color: #A1A1AA; opacity: 1; }
+    html body input::placeholder,
+    html body textarea::placeholder {
+      color: #A1A1AA;
+      opacity: 1;
+    }
 
-    input:not([type="checkbox"]):focus,
-    textarea:focus,
-    select:focus {
+    html body input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):focus,
+    html body textarea:focus,
+    html body select:focus {
       outline: none;
-      border-color: rgba(56, 189, 248, 0.5);
+      border-color: rgba(56, 189, 248, 0.5) !important;
       box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.15);
     }
 
-    input:not([type="checkbox"]):focus-visible,
-    textarea:focus-visible,
-    select:focus-visible {
-      outline: 2px solid #7dd3fc;
+    html body input:not([type="checkbox"]):not([type="radio"]):focus-visible,
+    html body textarea:focus-visible,
+    html body select:focus-visible {
+      outline: 2px solid #7dd3fc !important;
       outline-offset: 2px;
     }
 
@@ -404,11 +425,7 @@
     }
 
     .panel {
-      background: rgba(39, 39, 42, 0.42);
-      border: 1px solid rgba(255, 255, 255, 0.07);
-      box-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.06);
       border-radius: 16px;
-      color: #F4F4F5;
     }
 
     .quiet-link {
@@ -436,10 +453,11 @@
 
     .console {
       background: #050507;
-      border: 1px solid rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.10);
       border-radius: 12px;
       overflow: hidden;
       color: #e4e4e7;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), inset 0 8px 16px rgba(0, 0, 0, 0.35);
     }
 
     .console-bar {
@@ -484,8 +502,10 @@
       color: #A1A1AA;
       font-weight: 500;
       font-size: 12px;
+      background: rgba(255, 255, 255, 0.04);
     }
     .sched-table td { color: #F4F4F5; }
+    .sched-table tbody tr:hover td { background: rgba(255, 255, 255, 0.035); }
 
     summary { cursor: pointer; color: #F4F4F5; font-weight: 600; }
     summary:hover { color: #ffffff; }
@@ -514,6 +534,18 @@
       color: #ffe4e6;
     }
 
+    .toast.is-warning {
+      background: #3a2609;
+      border-color: rgba(251, 191, 36, 0.35);
+      color: #fef3c7;
+    }
+
+    .toast.is-info {
+      background: #0c2c40;
+      border-color: rgba(56, 189, 248, 0.35);
+      color: #e0f2fe;
+    }
+
     .toast button {
       color: inherit;
       background: none;
@@ -530,8 +562,8 @@
       overscroll-behavior: contain;
     }
 
-    .text-\[10px\],
-    .text-\[11px\] {
+    html body .text-\[10px\],
+    html body .text-\[11px\] {
       font-size: 12px;
       line-height: 1.45;
     }
@@ -683,7 +715,12 @@
         padding-top: max(12px, env(safe-area-inset-top, 0px));
         padding-left: max(16px, env(safe-area-inset-left, 0px));
         padding-right: max(16px, env(safe-area-inset-right, 0px));
-        background: rgba(24, 24, 27, 0.96);
+        background: #1a1c20;
+        border-top-color: rgba(255, 255, 255, 0.42);
+        border-right-color: rgba(255, 255, 255, 0.14);
+        border-bottom-color: rgba(255, 255, 255, 0.08);
+        border-left-color: rgba(255, 255, 255, 0.14);
+        box-shadow: none;
         backdrop-filter: none;
         -webkit-backdrop-filter: none;
       }
@@ -749,7 +786,12 @@
 
       .modal-sheet {
         max-height: 88dvh;
-        background: #18181b;
+        background: #1c1e22;
+        border-top-color: rgba(255, 255, 255, 0.42);
+        border-right-color: rgba(255, 255, 255, 0.16);
+        border-bottom-color: rgba(255, 255, 255, 0.08);
+        border-left-color: rgba(255, 255, 255, 0.16);
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
         backdrop-filter: none;
         -webkit-backdrop-filter: none;
       }
@@ -880,7 +922,7 @@
     x-transition:leave="transition-opacity duration-100 ease-in"
     x-transition:leave-start="opacity-100"
     x-transition:leave-end="opacity-0"
-    :class="toast.type === 'error' ? 'is-error' : ''"
+    :class="toast.type === 'error' ? 'is-error' : (toast.type === 'warning' ? 'is-warning' : (toast.type === 'info' ? 'is-info' : ''))"
     role="status"
   >
     <div class="flex-1" x-text="toast.message"></div>
@@ -1028,7 +1070,8 @@
       <p x-show="loadingLeaveStats" class="lede">Đang đọc sheet…</p>
 
       <!-- Member Stats Table (Desktop >= md) -->
-      <div x-show="!loadingLeaveStats && leaveStatsData.stats.length > 0" class="hidden md:block liquid-glass-subtle rounded-2xl border border-white/10 overflow-hidden">
+      <template x-if="isDesktop && !loadingLeaveStats && leaveStatsData.stats.length > 0">
+      <div class="liquid-glass-subtle rounded-2xl border border-white/10 overflow-hidden">
         <table class="min-w-full divide-y divide-white/10 text-sm">
           <thead class="bg-zinc-900/55">
             <tr>
@@ -1080,9 +1123,11 @@
           </tbody>
         </table>
       </div>
+      </template>
 
       <!-- Member Stats Cards (Mobile < md) -->
-      <div x-show="!loadingLeaveStats && leaveStatsData.stats.length > 0" class="md:hidden space-y-3">
+      <template x-if="!isDesktop && !loadingLeaveStats && leaveStatsData.stats.length > 0">
+      <div class="space-y-3">
         <template x-for="(m, idx) in leaveStatsData.stats" :key="m.name">
           <div class="liquid-glass-subtle rounded-2xl p-4 border border-white/10 space-y-3">
             <div class="flex items-center justify-between">
@@ -1126,6 +1171,7 @@
           </div>
         </template>
       </div>
+      </template>
 
       <!-- Empty State -->
       <div x-show="!loadingLeaveStats && leaveStatsData.stats.length === 0" class="panel" style="padding: 28px;">
@@ -1493,20 +1539,20 @@
       <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
         
         <!-- Card 1: Tân Phước Khánh Status -->
-        <div class="liquid-glass-subtle rounded-2xl p-5 border border-white/10">
+        <div class="liquid-glass-subtle rounded-2xl p-5 border border-white/10" x-data="{ get st() { return patrolSiteStatus('site_1'); } }">
           <div class="flex items-center justify-between mb-3">
             <div>
               <h3 class="text-sm font-bold text-zinc-100">Trụ sở 1 (Tân Phước Khánh)</h3>
               <span class="text-xs text-sky-400 font-medium" x-text="site1ReporterView().length >= 2 ? '2 người báo cáo, ghép Google Sheet' : 'Ghép lịch Google Sheet'"></span>
             </div>
-            <template x-if="patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.submitted">
+            <template x-if="st?.submitted">
               <span
                 class="px-2.5 py-1 text-xs rounded-full font-bold"
-                :class="patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.hasPatrol ? 'bg-emerald-400/15 text-emerald-300' : 'bg-white/5 text-zinc-300'"
-                x-text="patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.hasPatrol ? 'Đã nộp' : 'Báo nghỉ'"
+                :class="st?.hasPatrol ? 'bg-emerald-400/15 text-emerald-300' : 'bg-white/5 text-zinc-300'"
+                x-text="st?.hasPatrol ? 'Đã nộp' : 'Báo nghỉ'"
               ></span>
             </template>
-            <template x-if="!patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.submitted">
+            <template x-if="!st?.submitted">
               <span class="px-2.5 py-1 text-xs rounded-full font-bold bg-amber-400/15 text-amber-300">Chưa nộp</span>
             </template>
           </div>
@@ -1528,19 +1574,19 @@
               <div class="space-y-2">
                 <div class="flex justify-between text-zinc-400 text-xs">
                   <span>Số lần nhắc:</span>
-                  <span class="font-semibold text-zinc-100" x-text="(patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.reminderCount || 0) + ' / 3 lần'"></span>
+                  <span class="font-semibold text-zinc-100" x-text="(st?.reminderCount || 0) + ' / 3 lần'"></span>
                 </div>
                 <div class="flex justify-between text-zinc-400 text-xs">
                   <span>Nhắc gần nhất:</span>
-                  <span class="font-semibold text-zinc-100" x-text="patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.lastReminderAt || 'Chưa gửi'"></span>
+                  <span class="font-semibold text-zinc-100" x-text="st?.lastReminderAt || 'Chưa gửi'"></span>
                 </div>
               </div>
             </template>
             <div class="pt-2 border-t border-white/[0.06]">
               <span class="text-xs text-zinc-400 block mb-1">Lịch ca hôm nay:</span>
-              <template x-if="patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.shifts?.length > 0">
+              <template x-if="st?.shifts?.length > 0">
                 <div class="space-y-1">
-                  <template x-for="sh in (patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.shifts || [])" :key="sh.shiftNumber">
+                  <template x-for="sh in (st?.shifts || [])" :key="sh.shiftNumber">
                     <div class="text-xs bg-zinc-900/55 rounded p-1">
                       <span class="font-bold text-zinc-300" x-text="(sh.shiftLabel || ('Ca ' + sh.shiftNumber)) + ': '"></span>
                       <span class="text-zinc-400" x-text="sh.members.join(', ')"></span>
@@ -1548,45 +1594,45 @@
                   </template>
                 </div>
               </template>
-              <template x-if="!patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.shifts || patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.shifts?.length === 0">
-                <span class="text-xs text-zinc-400 italic" x-text="patrolDailyStatuses.find(s => s.siteKey === 'site_1')?.submitted ? '(Không có ca tuần hôm nay)' : 'Chưa có dữ liệu'"></span>
+              <template x-if="!st?.shifts || st?.shifts?.length === 0">
+                <span class="text-xs text-zinc-400 italic" x-text="st?.submitted ? '(Không có ca tuần hôm nay)' : 'Chưa có dữ liệu'"></span>
               </template>
             </div>
           </div>
         </div>
 
         <!-- Card 2: Thạnh Hội Status -->
-        <div class="liquid-glass-subtle rounded-2xl p-5 border border-white/10">
+        <div class="liquid-glass-subtle rounded-2xl p-5 border border-white/10" x-data="{ get st() { return patrolSiteStatus('site_2'); } }">
           <div class="flex items-center justify-between mb-3">
             <div>
               <h3 class="text-sm font-bold text-zinc-100">Trụ sở 2 (Thạnh Hội)</h3>
               <span class="text-xs text-amber-400 font-medium">Báo cáo độc lập</span>
             </div>
-            <template x-if="patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.submitted">
+            <template x-if="st?.submitted">
               <span
                 class="px-2.5 py-1 text-xs rounded-full font-bold"
-                :class="patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.hasPatrol ? 'bg-emerald-400/15 text-emerald-300' : 'bg-white/5 text-zinc-300'"
-                x-text="patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.hasPatrol ? 'Đã nộp' : 'Báo nghỉ'"
+                :class="st?.hasPatrol ? 'bg-emerald-400/15 text-emerald-300' : 'bg-white/5 text-zinc-300'"
+                x-text="st?.hasPatrol ? 'Đã nộp' : 'Báo nghỉ'"
               ></span>
             </template>
-            <template x-if="!patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.submitted">
+            <template x-if="!st?.submitted">
               <span class="px-2.5 py-1 text-xs rounded-full font-bold bg-amber-400/15 text-amber-300">Chưa nộp</span>
             </template>
           </div>
           <div class="space-y-2 text-sm">
             <div class="flex justify-between text-zinc-400 text-xs">
               <span>Số lần nhắc:</span>
-              <span class="font-semibold text-zinc-100" x-text="(patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.reminderCount || 0) + ' / 3 lần'"></span>
+              <span class="font-semibold text-zinc-100" x-text="(st?.reminderCount || 0) + ' / 3 lần'"></span>
             </div>
             <div class="flex justify-between text-zinc-400 text-xs">
               <span>Nhắc gần nhất:</span>
-              <span class="font-semibold text-zinc-100" x-text="patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.lastReminderAt || 'Chưa gửi'"></span>
+              <span class="font-semibold text-zinc-100" x-text="st?.lastReminderAt || 'Chưa gửi'"></span>
             </div>
             <div class="pt-2 border-t border-white/[0.06]">
               <span class="text-xs text-zinc-400 block mb-1">Lịch ca hôm nay:</span>
-              <template x-if="patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.shifts?.length > 0">
+              <template x-if="st?.shifts?.length > 0">
                 <div class="space-y-1">
-                  <template x-for="sh in (patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.shifts || [])" :key="sh.shiftNumber">
+                  <template x-for="sh in (st?.shifts || [])" :key="sh.shiftNumber">
                     <div class="text-xs bg-zinc-900/55 rounded p-1">
                       <span class="font-bold text-zinc-300" x-text="(sh.shiftLabel || ('Ca ' + sh.shiftNumber)) + ': '"></span>
                       <span class="text-zinc-400" x-text="sh.members.join(', ')"></span>
@@ -1594,8 +1640,8 @@
                   </template>
                 </div>
               </template>
-              <template x-if="!patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.shifts || patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.shifts?.length === 0">
-                <span class="text-xs text-zinc-400 italic" x-text="patrolDailyStatuses.find(s => s.siteKey === 'site_2')?.submitted ? '(Không có ca tuần hôm nay)' : 'Chưa có dữ liệu'"></span>
+              <template x-if="!st?.shifts || st?.shifts?.length === 0">
+                <span class="text-xs text-zinc-400 italic" x-text="st?.submitted ? '(Không có ca tuần hôm nay)' : 'Chưa có dữ liệu'"></span>
               </template>
             </div>
           </div>
@@ -2060,7 +2106,7 @@
               <span x-text="loadingTaskproofMembers ? 'Đang tải…' : 'Tải tên'"></span>
             </button>
             <input
-              x-model="taskproofMemberQuery"
+              x-model.debounce.200ms="taskproofMemberQuery"
               type="search"
               placeholder="Tìm tên"
               class="field"
@@ -2069,8 +2115,9 @@
           </div>
         </div>
 
+        <div x-data="{ get memberGroups() { return taskproofMemberGroups(); } }">
         <div class="max-h-[28rem] overflow-y-auto space-y-4 pr-1">
-          <template x-for="group in taskproofMemberGroups()" :key="group.key">
+          <template x-for="group in memberGroups" :key="group.key">
             <div class="space-y-2">
               <div>
                 <h4 class="text-xs font-bold text-zinc-300" x-text="group.title"></h4>
@@ -2111,9 +2158,10 @@
           Chưa có tên. Đánh thức tài khoản phụ nếu chưa đăng nhập, rồi tải tên. Nhóm phải đã liên kết.
         </p>
         <p
-          x-show="taskproofMembers.length > 0 && taskproofMemberGroups().length === 0"
+          x-show="taskproofMembers.length > 0 && memberGroups.length === 0"
           class="text-sm text-zinc-400"
         >Không thấy tên khớp.</p>
+        </div>
 
         <div x-show="taskproofOrphanExcludes().length > 0" class="space-y-2">
           <h4 class="text-sm font-semibold text-zinc-100">Người đã loại trừ nhưng chưa thấy tên trong nhóm</h4>
@@ -2439,7 +2487,7 @@
             placeholder="Nhập ID nhóm hoặc cá nhân Zalo..."
             class="w-full px-3.5 py-2.5 border border-white/10 rounded-xl text-base sm:text-sm font-mono focus:border-sky-400/50 focus:ring-2 focus:ring-sky-400/15 focus:outline-none"
           />
-          <p class="text-[10px] text-zinc-400 mt-0.5">Lấy qua getChatID.js hoặc log tin nhắn webhook.</p>
+          <p class="text-[10px] text-zinc-400 mt-0.5">Lấy qua npm run get-chat-id hoặc log tin nhắn webhook.</p>
         </div>
       </div>
 
@@ -2528,56 +2576,32 @@
     </div>
   </div>
 
-  <style>
-    /* After the Tailwind CDN sheet, so token fonts and focus stay intact. */
-    html body .font-mono,
-    html body .console,
-    html body .console-body {
-      font-family: "JetBrains Mono", ui-monospace, monospace;
-      font-variant-ligatures: none;
-    }
-
-    html body input::placeholder,
-    html body textarea::placeholder {
-      color: #A1A1AA;
-      opacity: 1;
-    }
-
-    html body input:not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):focus,
-    html body textarea:focus,
-    html body select:focus {
-      border-color: rgba(56, 189, 248, 0.5) !important;
-      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.15);
-    }
-
-    html body input:not([type="checkbox"]):not([type="radio"]):focus-visible,
-    html body textarea:focus-visible,
-    html body select:focus-visible {
-      outline: 2px solid #7dd3fc !important;
-      outline-offset: 2px;
-    }
-
-    html body .text-\[10px\],
-    html body .text-\[11px\] {
-      font-size: 12px;
-      line-height: 1.45;
-    }
-  </style>
-
   <!-- APP STATE SCRIPT -->
   <script>
+    const VN_ISO_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Ho_Chi_Minh',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    const VN_TIME_FMT = new Intl.DateTimeFormat('vi-VN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+    const VN_DATE_FMT = new Intl.DateTimeFormat('vi-VN');
+    const TAB_FRESH_MS = 15_000;
+
     function vietnamTodayIso() {
-      return new Intl.DateTimeFormat('en-CA', {
-        timeZone: 'Asia/Ho_Chi_Minh',
-        year: 'numeric',
-        month: '2-digit',
-        day: '2-digit',
-      }).format(new Date());
+      return VN_ISO_DATE_FMT.format(new Date());
     }
 
     function app() {
       return {
         activeTab: 'dashboard',
+        isDesktop: window.matchMedia ? window.matchMedia('(min-width: 768px)').matches : window.innerWidth >= 768,
+        tabLoadedAt: {},
+        toastTimer: null,
         mobileMenuOpen: false,
         loading: false,
         savingConfig: false,
@@ -2605,7 +2629,6 @@
 
         // Patrol Feature State (Đi tuần 2 Site)
         patrolMembers: [],
-        patrolStatus: null,
         patrolSites: [],
         patrolDailyStatuses: [],
         patrolReporterStatuses: [],
@@ -2670,8 +2693,13 @@
         ],
 
         init() {
-          this.fetchSchedules();
-          this.loadOverview();
+          if (window.matchMedia) {
+            const mq = window.matchMedia('(min-width: 768px)');
+            const onChange = (e) => { this.isDesktop = e.matches; };
+            if (mq.addEventListener) mq.addEventListener('change', onChange);
+            else if (mq.addListener) mq.addListener(onChange);
+          }
+          this.loadTab('dashboard', { force: true });
         },
 
         vietnamTodayIso() {
@@ -2720,7 +2748,7 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ targetDate }),
               });
-              const data = await res.json();
+              const data = await this.readApiJson(res);
               if (data.success) {
                 card.text = data.text || '';
                 card.error = '';
@@ -2801,8 +2829,9 @@
         },
 
         showToast(msg, type = 'success') {
+          clearTimeout(this.toastTimer);
           this.toast = { show: true, message: msg, type };
-          setTimeout(() => { this.toast.show = false; }, 4000);
+          this.toastTimer = setTimeout(() => { this.toast.show = false; }, 4000);
         },
 
         get activeSchedulesCount() {
@@ -2814,53 +2843,44 @@
           return this.historyList.filter(item => item.result === this.historyFilter);
         },
 
-        selectTab(tab) {
-          this.activeTab = tab;
-          this.mobileMenuOpen = false;
+        async loadTab(tab, { force = false } = {}) {
+          const now = Date.now();
+          if (!force && this.tabLoadedAt[tab] && now - this.tabLoadedAt[tab] < TAB_FRESH_MS) {
+            return;
+          }
+          this.tabLoadedAt[tab] = now;
           if (tab === 'dashboard') {
-            this.fetchSchedules();
-            this.loadOverview();
+            await Promise.all([this.fetchSchedules(), this.loadOverview()]);
           } else if (tab === 'leave-stats') {
-            this.fetchLeaveStats();
+            await this.fetchLeaveStats();
           } else if (tab === 'recipients') {
-            this.fetchRecipients();
+            await this.fetchRecipients();
           } else if (tab === 'config') {
-            this.fetchConfig();
-            this.fetchPatrolData();
+            await Promise.all([this.fetchConfig(), this.fetchExternalDuty()]);
           } else if (tab === 'history') {
-            this.fetchHistory();
+            await this.fetchHistory();
           } else if (tab === 'patrol') {
-            this.fetchPatrolData();
+            await this.fetchPatrolData();
           } else if (tab === 'taskproof') {
-            this.fetchTaskproofData();
+            await this.fetchTaskproofData();
           }
         },
 
+        selectTab(tab) {
+          this.activeTab = tab;
+          this.mobileMenuOpen = false;
+          this.loadTab(tab, { force: false });
+        },
+
         refreshCurrentTab() {
-          if (this.activeTab === 'dashboard') {
-            this.fetchSchedules();
-            this.loadOverview();
-          } else if (this.activeTab === 'leave-stats') {
-            this.fetchLeaveStats();
-          } else if (this.activeTab === 'recipients') {
-            this.fetchRecipients();
-          } else if (this.activeTab === 'config') {
-            this.fetchConfig();
-            this.fetchPatrolData();
-          } else if (this.activeTab === 'history') {
-            this.fetchHistory();
-          } else if (this.activeTab === 'patrol') {
-            this.fetchPatrolData();
-          } else if (this.activeTab === 'taskproof') {
-            this.fetchTaskproofData();
-          }
+          this.loadTab(this.activeTab, { force: true });
         },
 
         async fetchSchedules() {
           this.loading = true;
           try {
             const res = await fetch('/api/schedules');
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.schedules = data.schedules;
             } else {
@@ -2885,7 +2905,7 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(body)
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.previewModal = {
                 open: true,
@@ -2942,8 +2962,8 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(body)
             });
-            const data = await res.json();
-            if (data.success) {
+            const data = await this.readApiJson(res);
+            if (res.ok && data.success) {
               this.showToast('Đã gửi thành công lịch ' + key + ' cho ngày ' + (data.result?.lookupDate || '') + '!');
               await this.fetchSchedules();
             } else {
@@ -2960,10 +2980,21 @@
           this.confirmSendAllModal = false;
           this.loading = true;
           try {
-            for (const s of this.schedules) {
-              await fetch('/api/schedules/' + s.key + '/send', { method: 'POST' });
+            const results = await Promise.all(
+              this.schedules.map(async (s) => {
+                const res = await fetch('/api/schedules/' + s.key + '/send', { method: 'POST' });
+                const data = await this.readApiJson(res);
+                return { key: s.key, ok: Boolean(res.ok && data.success), error: data.error };
+              })
+            );
+            const failed = results.filter((r) => !r.ok);
+            if (failed.length === 0) {
+              this.showToast('Đã kích hoạt gửi tất cả lịch thành công!');
+            } else if (failed.length < results.length) {
+              this.showToast(`Một số lịch gửi thất bại: ${failed.map((f) => f.key).join(', ')}`, 'warning');
+            } else {
+              this.showToast(failed[0]?.error || 'Gửi tất cả lịch thất bại', 'error');
             }
-            this.showToast('Đã kích hoạt gửi tất cả lịch thành công!');
             await this.fetchSchedules();
           } catch (e) {
             this.showToast(e.message, 'error');
@@ -2979,7 +3010,7 @@
           this.loadingRecipients = true;
           try {
             const res = await fetch('/api/recipients');
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.recipientsList = data.recipients;
             } else {
@@ -3031,12 +3062,12 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ key, display_name, chat_id })
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast(mode === 'create' ? 'Thêm người nhận thành công!' : 'Cập nhật người nhận thành công!');
               this.recipientModal.open = false;
-              await this.fetchRecipients();
-              await this.fetchConfig();
+              this.tabLoadedAt = {};
+              await Promise.all([this.fetchRecipients(), this.fetchConfig()]);
             } else {
               this.showToast(data.error || 'Lỗi lưu người nhận', 'error');
             }
@@ -3063,13 +3094,12 @@
             const res = await fetch('/api/recipients/' + encodeURIComponent(this.deleteRecipientModal.key), {
               method: 'DELETE'
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast(data.message || 'Đã xóa người nhận thành công!');
               this.deleteRecipientModal.open = false;
-              await this.fetchRecipients();
-              await this.fetchConfig();
-              await this.fetchSchedules();
+              this.tabLoadedAt = {};
+              await Promise.all([this.fetchRecipients(), this.fetchConfig(), this.fetchSchedules()]);
             } else {
               this.showToast(data.error || 'Lỗi xóa người nhận', 'error');
             }
@@ -3097,7 +3127,7 @@
           this.loadingLeaveStats = true;
           try {
             const res = await fetch('/api/leave-stats');
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.leaveStatsData = data.data;
               this.leaveStatsTabName = data.tabName;
@@ -3123,7 +3153,7 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({})
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Đã gửi thống kê tranh thủ tới nhóm thành công!');
               await this.fetchSchedules();
@@ -3143,7 +3173,7 @@
         async fetchConfig() {
           try {
             const res = await fetch('/api/config');
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.configData = {
                 squads: data.squads.map(sq => ({
@@ -3260,12 +3290,11 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload)
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Đã lưu cấu hình thành công!');
-              await this.fetchConfig();
-              await this.fetchSchedules();
-              await this.fetchLeaveStats();
+              this.tabLoadedAt = {};
+              await Promise.all([this.fetchConfig(), this.fetchSchedules(), this.fetchLeaveStats()]);
             } else {
               this.showToast(data.error || 'Lỗi lưu cấu hình', 'error');
             }
@@ -3279,7 +3308,7 @@
         async fetchHistory() {
           try {
             const res = await fetch('/api/history?limit=50');
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.historyList = data.history;
             }
@@ -3288,24 +3317,50 @@
           }
         },
 
+        applyExternalDutyPayload(dutyData) {
+          if (dutyData?.success && dutyData.config) {
+            this.externalDuty = {
+              partnerLeaderUserId: dutyData.config.partnerLeaderUserId || '',
+              extraEditorIdsText: dutyData.config.extraEditorIdsText || '',
+              partnerChatId: dutyData.config.partnerChatId || '',
+              aliasMain: dutyData.config.aliasMain || 'a2',
+              aliasCuli: dutyData.config.aliasCuli || 'culi',
+              reminderTimesInput: dutyData.config.reminderTimesInput || '17:00, 17:45',
+              maxReminders: dutyData.config.maxReminders || 2,
+              previewText: dutyData.previewText || '',
+              previewHtml: dutyData.previewHtml || '',
+              previewError: dutyData.previewError || '',
+            };
+          }
+        },
+
+        async fetchExternalDuty() {
+          try {
+            const res = await fetch('/api/external-duty');
+            const data = await this.readApiJson(res);
+            this.applyExternalDutyPayload(data);
+          } catch (e) {
+            this.showToast(e.message, 'error');
+          }
+        },
+
         async fetchPatrolData() {
           this.loadingPatrol = true;
           try {
-            const [mRes, sRes, siteRes, plRes, dutyRes] = await Promise.all([
+            const [mRes, sRes, siteRes, plRes] = await Promise.all([
               fetch('/api/patrol/members'),
               fetch('/api/patrol/status'),
               fetch('/api/patrol/sites'),
               fetch('/api/patrol/platoon-leader'),
-              fetch('/api/external-duty'),
             ]);
-            const mData = await mRes.json();
-            const sData = await sRes.json();
-            const siteData = await siteRes.json();
-            const plData = await plRes.json();
-            const dutyData = await dutyRes.json();
+            const [mData, sData, siteData, plData] = await Promise.all([
+              this.readApiJson(mRes),
+              this.readApiJson(sRes),
+              this.readApiJson(siteRes),
+              this.readApiJson(plRes),
+            ]);
             if (mData.success) this.patrolMembers = mData.members;
             if (sData.success) {
-              this.patrolStatus = sData.status;
               this.patrolDailyStatuses = sData.dailyStatuses || [];
               this.patrolReporterStatuses = sData.reporterStatuses || [];
               this.patrolSummaryStatus = sData.summaryStatus || null;
@@ -3322,20 +3377,6 @@
             } else if (sData.platoonLeaderChatId) {
               this.platoonLeaderChatId = sData.platoonLeaderChatId;
             }
-            if (dutyData.success && dutyData.config) {
-              this.externalDuty = {
-                partnerLeaderUserId: dutyData.config.partnerLeaderUserId || '',
-                extraEditorIdsText: dutyData.config.extraEditorIdsText || '',
-                partnerChatId: dutyData.config.partnerChatId || '',
-                aliasMain: dutyData.config.aliasMain || 'a2',
-                aliasCuli: dutyData.config.aliasCuli || 'culi',
-                reminderTimesInput: dutyData.config.reminderTimesInput || '17:00, 17:45',
-                maxReminders: dutyData.config.maxReminders || 2,
-                previewText: dutyData.previewText || '',
-                previewHtml: dutyData.previewHtml || '',
-                previewError: dutyData.previewError || '',
-              };
-            }
           } catch (e) {
             this.showToast(e.message, 'error');
           } finally {
@@ -3351,7 +3392,7 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ chatId: this.platoonLeaderChatId })
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Đã lưu Chat ID Trung đội trưởng thành công!');
               await this.fetchPatrolData();
@@ -3369,7 +3410,7 @@
           this.sendingPartnerAlert = true;
           try {
             const res = await fetch('/api/external-duty/test-alert', { method: 'POST' });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Đã gửi nhắc thử tới tiểu đội trưởng đối tác.');
               this.externalDuty.previewText = data.result?.text || this.externalDuty.previewText;
@@ -3400,10 +3441,11 @@
                 maxReminders: Number(this.externalDuty.maxReminders) || 2,
               }),
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Đã lưu cấu hình phân công trực.');
-              await this.fetchPatrolData();
+              delete this.tabLoadedAt.config;
+              await this.fetchExternalDuty();
             } else {
               this.showToast(data.error || 'Lỗi lưu cấu hình', 'error');
             }
@@ -3435,7 +3477,7 @@
                 enabled: site.enabled,
               }),
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast(`Đã lưu cấu hình ${site.displayName}!`);
               await this.fetchPatrolData();
@@ -3464,7 +3506,7 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ fullName: this.newPatrolMember.fullName, aliases })
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Đã thêm thành viên Ban CHQS phường thành công!');
               this.newPatrolMember = { fullName: '', aliases: '' };
@@ -3481,7 +3523,7 @@
           if (!confirm('Bạn có chắc chắn muốn xóa thành viên này khỏi danh sách Ban CHQS phường?')) return;
           try {
             const res = await fetch(`/api/patrol/members/${id}`, { method: 'DELETE' });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Đã xóa thành viên khỏi danh sách');
               await this.fetchPatrolData();
@@ -3503,7 +3545,7 @@
                 siteKey: this.testReminderSiteKey || undefined,
               })
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               const r = data.result;
               this.showToast(`[Test] ${r.reason || (r.triggered ? `Đã gửi nhắc nhở #${r.reminderCount}` : 'Không kích hoạt')}`);
@@ -3529,7 +3571,7 @@
                 reporterSlot: isReporter2 ? 2 : 1,
               })
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               const r = data.result;
               if (r.error) {
@@ -3560,7 +3602,7 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({})
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('🧹 Đã đặt lại trạng thái tuần tra hôm nay thành công!');
               await this.fetchPatrolData();
@@ -3593,17 +3635,21 @@
           });
         },
 
+        patrolSiteStatus(siteKey) {
+          return (this.patrolDailyStatuses || []).find((s) => s.siteKey === siteKey) || null;
+        },
+
         formatTime(iso) {
           if (!iso) return '—';
           const d = new Date(iso);
-          return d.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' }) + ' ' + d.toLocaleDateString('vi-VN');
+          return VN_TIME_FMT.format(d) + ' ' + VN_DATE_FMT.format(d);
         },
 
         async fetchTaskproofData() {
           this.loadingTaskproof = true;
           try {
             const res = await fetch('/api/taskproof');
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (!data.success) {
               this.showToast(data.error || 'Lỗi tải Task proof', 'error');
               return;
@@ -3639,10 +3685,17 @@
           return out;
         },
 
-        isTaskproofExcluded(userId) {
+        taskproofExcludeSet() {
+          return new Set(
+            this.taskproofExcludeIds().map((id) => this.stripTaskproofUid(id)).filter(Boolean)
+          );
+        },
+
+        isTaskproofExcluded(userId, excludeSet) {
           const want = this.stripTaskproofUid(userId);
           if (!want) return false;
-          return this.taskproofExcludeIds().some((id) => this.stripTaskproofUid(id) === want);
+          const set = excludeSet || this.taskproofExcludeSet();
+          return set.has(want);
         },
 
         taskproofAutoSkipLabel(userId, displayName) {
@@ -3660,6 +3713,7 @@
 
         taskproofMemberGroups() {
           const query = String(this.taskproofMemberQuery || '').trim().toLowerCase();
+          const excludeSet = this.taskproofExcludeSet();
           const groups = [];
           const index = new Map();
           for (const row of this.taskproofMembers || []) {
@@ -3679,7 +3733,7 @@
             group.members.push({
               user_id: userId,
               label: displayName,
-              excluded: this.isTaskproofExcluded(userId),
+              excluded: this.isTaskproofExcluded(userId, excludeSet),
               autoSkip: this.taskproofAutoSkipLabel(userId, displayName),
             });
           }
@@ -3694,12 +3748,13 @@
         },
 
         taskproofRosterCount() {
+          const excludeSet = this.taskproofExcludeSet();
           const active = new Set();
           const excluded = new Set();
           for (const row of this.taskproofMembers || []) {
             const id = this.stripTaskproofUid(row.user_id);
             if (!id || this.taskproofAutoSkipLabel(id, row.display_name)) continue;
-            if (this.isTaskproofExcluded(id)) excluded.add(id);
+            if (excludeSet.has(id)) excluded.add(id);
             else active.add(id);
           }
           return { active: active.size, excluded: excluded.size };
@@ -3709,7 +3764,7 @@
           const known = new Set(
             (this.taskproofMembers || []).map((row) => this.stripTaskproofUid(row.user_id)).filter(Boolean)
           );
-          return this.taskproofExcludeIds().filter((id) => !known.has(this.stripTaskproofUid(id)));
+          return [...this.taskproofExcludeSet()].filter((id) => !known.has(id));
         },
 
         async putTaskproofExcludeIds(ids) {
@@ -3718,7 +3773,7 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ remind_exclude_uids: ids }),
           });
-          const data = await res.json();
+          const data = await this.readApiJson(res);
           if (!data.success) {
             this.showToast(data.error || 'Không lưu được loại trừ', 'error');
             return false;
@@ -3760,7 +3815,7 @@
           this.loadingTaskproofMembers = true;
           try {
             const res = await fetch('/api/taskproof/members/refresh', { method: 'POST' });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (Array.isArray(data.members)) this.taskproofMembers = data.members;
             if (!data.success) {
               if (data.error === 'not_listening') {
@@ -3812,7 +3867,7 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(payload),
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.taskproofSettings = { ...this.taskproofSettings, ...(data.settings || {}) };
               const exclude = (data.settings && data.settings.remind_exclude_uids) || [];
@@ -3835,7 +3890,7 @@
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify(this.newGroupMap),
             });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.taskproofMaps = data.maps || [];
               this.newGroupMap = { official_chat_id: '', zca_group_id: '', display_name: '' };
@@ -3853,7 +3908,7 @@
           if (!confirm('Xóa map này? Task mở của nhóm sẽ về trạng thái chưa liên kết (không bị hủy).')) return;
           try {
             const res = await fetch('/api/taskproof/group-map/' + encodeURIComponent(officialChatId), { method: 'DELETE' });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.taskproofMaps = data.maps || [];
               this.showToast('Đã xóa map');
@@ -3870,7 +3925,7 @@
           if (!confirm('Đóng task ' + shortCode + ' và gửi báo cáo với minh chứng đã nộp?')) return;
           try {
             const res = await fetch('/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/dong', { method: 'POST' });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Đã đóng ' + shortCode);
               await this.fetchTaskproofData();
@@ -3886,7 +3941,7 @@
           if (!confirm('Hủy task ' + shortCode + '? Không gửi báo cáo, xóa minh chứng.')) return;
           try {
             const res = await fetch('/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/huy', { method: 'POST' });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Đã hủy ' + shortCode);
               await this.fetchTaskproofData();
@@ -3902,7 +3957,7 @@
           this.wakingWorker = true;
           try {
             const res = await fetch('/api/taskproof/wake-worker', { method: 'POST' });
-            const data = await res.json();
+            const data = await this.readApiJson(res);
             if (data.success) {
               this.showToast('Worker: ' + (data.state || 'ok'));
             } else {
