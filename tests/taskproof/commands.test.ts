@@ -951,6 +951,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
       const prevProof = process.env.PROOF_DIR;
       process.env.PROOF_DIR = proofDir;
       try {
+        setTaskproofSetting('taskproof_engine', 'sift', db);
         setTaskproofSetting('admin_zca_uid', '555_0', db);
         db.prepare(
           `INSERT INTO group_members_cache (zca_group_id, user_id, display_name, updated_at)
@@ -1019,6 +1020,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
       const prevProof = process.env.PROOF_DIR;
       process.env.PROOF_DIR = proofDir;
       try {
+        setTaskproofSetting('taskproof_engine', 'sift', db);
         setTaskproofSetting('admin_zca_uid', '555', db);
         const sendMessage = vi.fn().mockResolvedValue({});
         const fb = 'https://www.facebook.com/share/p/proof/';
@@ -1104,6 +1106,55 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
         expect(submissions.n).toBe(0);
         const note = sendMessage.mock.calls.map((call) => String(call[1])).join('\n');
         expect(note).toContain('Đã lưu ảnh mẫu để đối chiếu minh chứng.');
+      } finally {
+        if (prevProof === undefined) delete process.env.PROOF_DIR;
+        else process.env.PROOF_DIR = prevProof;
+        fs.rmSync(proofDir, { recursive: true, force: true });
+      }
+    });
+
+    it('saves sample image without counting it as a submission in hybrid mode', async () => {
+      const proofDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-sample-'));
+      const prevProof = process.env.PROOF_DIR;
+      process.env.PROOF_DIR = proofDir;
+      try {
+        setTaskproofSetting('admin_zca_uid', '555', db);
+        const sendMessage = vi.fn().mockResolvedValue({});
+        const fb = 'https://www.facebook.com/share/p/hybrid-sample/';
+        const deps = {
+          sendMessage,
+          ensureListening: async () => ({ status: 200, state: 'listening' as const, raw: {} }),
+          getAdminChatId: () => ADMIN,
+          listLinkedGroups: () => ONE_GROUP,
+          now: () => 4_000,
+          downloadSampleImage: async () => SAMPLE_PNG,
+        };
+        await handleTaskproofCommand(adminMessage(`/task ${fb}`), deps);
+        await handleTaskproofCommand(adminMessage('like'), deps);
+        await handleTaskproofCommand(
+          inboundFrom({
+            event_name: 'message.image.received',
+            message: {
+              photo: 'https://cdn.example/admin.png',
+              chat: { id: ADMIN, chat_type: 'PRIVATE' },
+              from: { id: ADMIN },
+            },
+          }),
+          deps
+        );
+        await handleTaskproofCommand(adminMessage('1'), deps);
+        const task = db.prepare(`SELECT id, sample_stored_path FROM tasks`).get() as {
+          id: string;
+          sample_stored_path: string;
+        };
+        expect(fs.readFileSync(task.sample_stored_path).equals(SAMPLE_PNG)).toBe(true);
+        const submissions = db
+          .prepare(`SELECT COUNT(*) AS n FROM submissions WHERE task_id = ?`)
+          .get(task.id) as { n: number };
+        expect(submissions.n).toBe(0);
+        const note = sendMessage.mock.calls.map((call) => String(call[1])).join('\n');
+        expect(note).toContain('Đã lưu ảnh mẫu để đối chiếu minh chứng.');
+        expect(note).not.toContain('Đã tính ảnh mẫu là minh chứng của');
       } finally {
         if (prevProof === undefined) delete process.env.PROOF_DIR;
         else process.env.PROOF_DIR = prevProof;

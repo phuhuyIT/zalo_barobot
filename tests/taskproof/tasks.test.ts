@@ -7,6 +7,7 @@ import {
   formatTasksListReply,
   insertNewTask,
   listOpenTasks,
+  listRecentTasks,
   resolveTaskDeadline,
 } from '../../src/taskproof/records/tasks';
 
@@ -84,6 +85,7 @@ describe('insertNewTask / listTasks (T1, T3)', () => {
 
   it('lists only collecting and overdue tasks with the post link', () => {
     const db = openDb();
+    setTaskproofSetting('taskproof_engine', 'sift', db);
     const insert = db.prepare(
       `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count)
@@ -112,6 +114,55 @@ describe('insertNewTask / listTasks (T1, T3)', () => {
       ].join('\n')
     );
     expect(formatTasksListReply([])).toBe('Không có task đang thu hoặc quá hạn.');
+    db.close();
+  });
+
+  it('counts completed task_member_progress in hybrid mode and preserves legacy SIFT completed counts', () => {
+    const db = openDb();
+    setTaskproofSetting('taskproof_engine', 'hybrid', db);
+    const insert = db.prepare(
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+        link, reference_text, required_count, deadline, status, created_at, remind_count,
+        required_actions, post_type)
+       VALUES (?, ?, 'off', NULL, 'rep', ?, 'c', 5, 1, ?, ?, 0, ?, ?)`
+    );
+    insert.run('hyb-1', 'HYB001', 'https://facebook.com/posts/h1', 'collecting', 30, '["like","share"]', 'video');
+    insert.run('hyb-0', 'HYB000', 'https://facebook.com/posts/h0', 'collecting', 20, '["like"]', 'image');
+    insert.run('leg-1', 'LEG001', 'https://facebook.com/posts/l1', 'completed', 10, '["like"]', 'image');
+
+    const insertSub = db.prepare(
+      `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, match_score, created_at, proof_origin)
+       VALUES (?, ?, ?, ?, 'https://img', 1, 1, ?)`
+    );
+    // Open hybrid task with a sample row + 1 incomplete progress + 1 completed progress -> submitted_count = 1
+    insertSub.run('s-hyb-sample', 'hyb-1', 'admin1', 'Admin', 'sample');
+    insertSub.run('s-hyb-u1', 'hyb-1', 'u1', 'U1', 'group');
+    insertSub.run('s-hyb-u2', 'hyb-1', 'u2', 'U2', 'group');
+    db.prepare(
+      `INSERT INTO task_member_progress (task_id, uid_from, display_name, has_liked, has_commented, has_shared, is_completed, updated_at, completed_at)
+       VALUES ('hyb-1', 'u1', 'U1', 1, 0, 0, 0, 1, NULL),
+              ('hyb-1', 'u2', 'U2', 1, 0, 1, 1, 2, 2)`
+    ).run();
+
+    // Open hybrid task with only a sample submission and 0 progress rows -> submitted_count = 0
+    insertSub.run('s-hyb0-sample', 'hyb-0', 'admin1', 'Admin', 'sample');
+
+    // Completed legacy SIFT task (0 progress rows, 2 distinct submissions) -> still 2 under hybrid setting
+    insertSub.run('s-leg-1', 'leg-1', 'u1', 'U1', 'group');
+    insertSub.run('s-leg-2', 'leg-1', 'u2', 'U2', 'group');
+
+    const open = listOpenTasks(db);
+    expect(open.map((r) => [r.short_code, r.submitted_count, r.required_actions, r.post_type])).toEqual([
+      ['HYB001', 1, '["like","share"]', 'video'],
+      ['HYB000', 0, '["like"]', 'image'],
+    ]);
+
+    const recent = listRecentTasks(db);
+    expect(recent.map((r) => [r.short_code, r.submitted_count])).toEqual([
+      ['HYB001', 1],
+      ['HYB000', 0],
+      ['LEG001', 2],
+    ]);
     db.close();
   });
 });

@@ -194,4 +194,50 @@ describe('Gemini API key rotation', () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('unauthorized', { status: 401 })));
     await expect(analyzeSamplePost(Buffer.from('fake-jpeg'))).rejects.toBeInstanceOf(GeminiConfigError);
   });
+
+  it('sends thinkingBudget: 0 by default and retries without thinkingConfig on HTTP 400', async () => {
+    process.env.GEMINI_API_KEY = 'AIzaOnlyKey1111';
+    delete process.env.GEMINI_API_KEYS;
+    _resetGeminiKeyPoolForTests();
+
+    const payloads: Array<{ generationConfig?: Record<string, unknown> }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body || '{}')) as {
+          generationConfig?: Record<string, unknown>;
+        };
+        payloads.push(body);
+        if (payloads.length === 1) {
+          return new Response('bad request: thinkingConfig unsupported', { status: 400 });
+        }
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        page_name: 'Tuổi Trẻ',
+                        caption_excerpt: 'Hello',
+                        is_video_post: true,
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const meta = await analyzeSamplePost(Buffer.from('fake-jpeg'));
+    expect(meta).toEqual({ page_name: 'Tuổi Trẻ', caption_excerpt: 'Hello', is_video_post: true });
+    expect(payloads).toHaveLength(2);
+    expect(payloads[0].generationConfig?.thinkingConfig).toEqual({ thinkingBudget: 0 });
+    expect(payloads[1].generationConfig?.thinkingConfig).toBeUndefined();
+  });
 });

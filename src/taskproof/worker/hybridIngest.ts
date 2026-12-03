@@ -288,6 +288,7 @@ export async function ingestHybridProof(
     }
     let analysis: ProofAnalysis;
     const expectedPage = expectedPageName(task);
+    const senderName = (image.displayName || '').trim();
     try {
       const sampleJpeg = await getCompressedSample(task.id, task.sample_stored_path);
       analysis = await analyze({
@@ -297,6 +298,7 @@ export async function ingestHybridProof(
         referenceText: referenceCaption(task),
         requiredActions: required,
         ...(expectedPage ? { expectedPageName: expectedPage } : {}),
+        ...(senderName && senderName !== uidFrom && senderName !== cleanUid ? { senderName } : {}),
       });
     } catch (err: unknown) {
       const permanent = isPermanentGeminiError(err);

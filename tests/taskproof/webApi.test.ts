@@ -6,7 +6,7 @@ import Database from 'better-sqlite3';
 import * as storeModule from '../../src/store';
 import { initTaskproofTables } from '../../src/taskproof/records/store';
 import { taskproofWebRouter } from '../../src/taskproof/http/webApi';
-import { getTaskproofSetting, setTaskproofSetting } from '../../src/taskproof/records/settings';
+import { getTaskproofSetting } from '../../src/taskproof/records/settings';
 import { kickTaskCompletionReport } from '../../src/taskproof/records/report';
 import { postEngineMode, postRefreshMembers } from '../../src/taskproof/http/workerClient';
 import { SIFT_FALLBACK_NOTE } from '../../src/taskproof/engineMode';
@@ -297,6 +297,35 @@ describe('Task-proof Web UI API (Step 12)', () => {
       body: JSON.stringify({ mode: 'opencv' }),
     });
     expect(bad.status).toBe(400);
+  });
+
+  it('includes engine state and task required_actions/post_type in GET /api/taskproof', async () => {
+    db.prepare(
+      `INSERT INTO tasks (id, short_code, official_chat_id, report_group_id,
+        link, reference_text, required_count, deadline, status, created_at, remind_count,
+        required_actions, post_type)
+       VALUES ('t1', 'ENG001', 'off', 'rep', 'https://x', 'c', 3, 1, 'collecting', 1, 0, '["like","share"]', 'video')`
+    ).run();
+
+    const initialRes = await fetch(`${baseUrl}/api/taskproof`);
+    expect(initialRes.status).toBe(200);
+    const initialData = await initialRes.json();
+    expect(initialData.engine).toEqual({ mode: 'hybrid', notice: '' });
+    expect(initialData.tasks[0]).toMatchObject({
+      short_code: 'ENG001',
+      required_actions: '["like","share"]',
+      post_type: 'video',
+      submitted_count: 0,
+    });
+
+    await fetch(`${baseUrl}/api/taskproof/engine`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'sift' }),
+    });
+    const siftRes = await fetch(`${baseUrl}/api/taskproof`);
+    const siftData = await siftRes.json();
+    expect(siftData.engine).toEqual({ mode: 'sift', notice: SIFT_FALLBACK_NOTE });
   });
 
 });

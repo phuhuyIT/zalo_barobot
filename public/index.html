@@ -2017,6 +2017,39 @@
         </div>
       </div>
 
+      <!-- Engine toggle -->
+      <div class="liquid-glass-subtle rounded-2xl p-4 sm:p-6 border border-white/10 space-y-3">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-semibold text-zinc-100">Chế độ chấm ảnh</h3>
+            <p class="text-xs text-zinc-400 mt-1">
+              Hybrid: dHash + Gemini Vision, hỗ trợ Video &amp; Like/Bình luận/Chia sẻ. SIFT: đối chiếu cục bộ dự phòng.
+            </p>
+          </div>
+          <div class="inline-flex rounded-xl bg-white/5 p-1 border border-white/10 shrink-0">
+            <button
+              type="button"
+              @click="switchTaskproofEngine('hybrid')"
+              :disabled="switchingEngine"
+              class="touch-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60"
+              :class="taskproofEngine === 'hybrid' ? 'bg-sky-400 text-sky-950' : 'text-zinc-300 hover:text-white'"
+            >Hybrid (AI)</button>
+            <button
+              type="button"
+              @click="switchTaskproofEngine('sift')"
+              :disabled="switchingEngine"
+              class="touch-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-60"
+              :class="taskproofEngine === 'sift' ? 'bg-amber-400 text-amber-950' : 'text-zinc-300 hover:text-white'"
+            >SIFT (dự phòng)</button>
+          </div>
+        </div>
+        <div
+          x-show="taskproofEngine === 'sift' && taskproofEngineNotice"
+          class="rounded-xl border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200"
+          x-text="taskproofEngineNotice"
+        ></div>
+      </div>
+
       <!-- Section A: Parameters -->
       <details class="panel" style="padding: 16px 20px;">
         <summary style="cursor: pointer; font-weight: 600;">Tham số nhắc và hạn</summary>
@@ -2039,7 +2072,7 @@
             <input x-model="taskproofSettings.admin_official_chat_id" class="field" />
           </label>
           <label class="block text-sm text-zinc-300 md:col-span-2">
-            UID admin. Ảnh mẫu lúc giao việc tính là của người này.
+            UID admin. Ảnh mẫu lúc giao việc tính là của người này (chỉ áp dụng ở chế độ SIFT).
             <input x-model="taskproofSettings.admin_zca_uid" class="field" />
           </label>
           <label class="block text-sm text-zinc-300">
@@ -2250,6 +2283,7 @@
             <thead>
               <tr class="text-left text-xs text-zinc-400 border-b">
                 <th class="py-2 pr-3">Mã</th>
+                <th class="py-2 pr-3">Yêu cầu</th>
                 <th class="py-2 pr-3">Tiến độ</th>
                 <th class="py-2 pr-3">Trạng thái</th>
                 <th class="py-2 pr-3">Nhóm</th>
@@ -2260,9 +2294,17 @@
               <template x-for="t in taskproofTasks" :key="t.id">
                 <tr class="border-b border-white/[0.06]">
                   <td class="py-2 pr-3 font-mono font-semibold" x-text="t.short_code"></td>
+                  <td class="py-2 pr-3 text-xs">
+                    <span class="text-zinc-200" x-text="taskActionsLabel(t.required_actions)"></span>
+                    <span
+                      class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold"
+                      :class="t.post_type === 'video' ? 'bg-violet-400/15 text-violet-300' : 'bg-white/10 text-zinc-300'"
+                      x-text="taskPostTypeLabel(t.post_type)"
+                    ></span>
+                  </td>
                   <td class="py-2 pr-3" x-text="t.submitted_count + '/' + t.required_count"></td>
                   <td class="py-2 pr-3" x-text="taskStatusLabel(t.status)"></td>
-                  <td class="py-2 pr-3 text-xs" x-text="t.zca_group_id ? t.zca_group_id : 'chưa liên kết nhóm'"></td>
+                  <td class="py-2 pr-3 text-xs" x-text="t.group_display_name || t.zca_group_id || 'chưa liên kết nhóm'"></td>
                   <td class="py-2 text-right space-x-2">
                     <button
                       x-show="t.status === 'collecting' || t.status === 'overdue'"
@@ -2278,7 +2320,7 @@
                 </tr>
               </template>
               <tr x-show="taskproofTasks.length === 0">
-                <td colspan="5" class="py-6 text-zinc-400 text-sm">Chưa có việc nào.</td>
+                <td colspan="6" class="py-6 text-zinc-400 text-sm">Chưa có việc nào.</td>
               </tr>
             </tbody>
           </table>
@@ -2660,6 +2702,9 @@
         loadingTaskproof: false,
         savingTaskproof: false,
         wakingWorker: false,
+        taskproofEngine: 'hybrid',
+        taskproofEngineNotice: '',
+        switchingEngine: false,
         taskproofSettings: {
           official_bot_uid: '',
           zca_own_uid: '',
@@ -2813,6 +2858,21 @@
             cancelled: 'Đã hủy',
           };
           return names[status] || status || '—';
+        },
+
+        taskActionsLabel(raw) {
+          const labels = { like: 'Like', cmt: 'Bình luận', share: 'Chia sẻ' };
+          try {
+            const arr = typeof raw === 'string' ? JSON.parse(raw) : raw;
+            if (Array.isArray(arr) && arr.length > 0) {
+              return arr.map((item) => labels[item] || item).join(' · ');
+            }
+          } catch {}
+          return 'Like';
+        },
+
+        taskPostTypeLabel(postType) {
+          return postType === 'video' ? 'Video' : 'Ảnh';
         },
 
         pageName() {
@@ -3654,6 +3714,10 @@
               this.showToast(data.error || 'Lỗi tải Task proof', 'error');
               return;
             }
+            if (data.engine) {
+              this.taskproofEngine = data.engine.mode === 'sift' ? 'sift' : 'hybrid';
+              this.taskproofEngineNotice = data.engine.notice || '';
+            }
             this.taskproofSettings = { ...this.taskproofSettings, ...(data.settings || {}) };
             const exclude = (data.settings && data.settings.remind_exclude_uids) || [];
             this.taskproofExcludeText = Array.isArray(exclude) ? exclude.join('\n') : '';
@@ -3869,7 +3933,11 @@
             });
             const data = await this.readApiJson(res);
             if (data.success) {
-              this.taskproofSettings = { ...this.taskproofSettings, ...(data.settings || {}) };
+              if (data.engine) {
+              this.taskproofEngine = data.engine.mode === 'sift' ? 'sift' : 'hybrid';
+              this.taskproofEngineNotice = data.engine.notice || '';
+            }
+            this.taskproofSettings = { ...this.taskproofSettings, ...(data.settings || {}) };
               const exclude = (data.settings && data.settings.remind_exclude_uids) || [];
               this.taskproofExcludeText = Array.isArray(exclude) ? exclude.join('\n') : '';
               this.showToast('Đã lưu cài đặt Task proof');
@@ -3950,6 +4018,35 @@
             }
           } catch (e) {
             this.showToast(e.message, 'error');
+          }
+        },
+
+        async switchTaskproofEngine(mode) {
+          if (this.switchingEngine || this.taskproofEngine === mode) return;
+          this.switchingEngine = true;
+          try {
+            const res = await fetch('/api/taskproof/engine', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ mode }),
+            });
+            const data = await this.readApiJson(res);
+            if (!data.success) {
+              this.showToast(data.error || 'Không đổi được chế độ chấm ảnh', 'error');
+              return;
+            }
+            this.taskproofEngine = data.mode === 'sift' ? 'sift' : 'hybrid';
+            this.taskproofEngineNotice = data.notice || '';
+            if (data.worker_error) {
+              this.showToast('Đã lưu trên bot. Worker chưa nhận: ' + data.worker_error, 'warning');
+            } else {
+              this.showToast(this.taskproofEngine === 'sift' ? 'Đã chuyển sang SIFT (dự phòng)' : 'Đã chuyển sang Hybrid (AI)');
+            }
+            await this.fetchTaskproofData();
+          } catch (e) {
+            this.showToast(e.message, 'error');
+          } finally {
+            this.switchingEngine = false;
           }
         },
 

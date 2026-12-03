@@ -32,6 +32,8 @@ export interface TaskListRow {
   reported_at: number | null;
   submitted_count: number;
   group_display_name?: string | null;
+  required_actions?: string;
+  post_type?: string;
 }
 
 export interface InsertTaskInput {
@@ -211,27 +213,36 @@ const TASK_SELECT = `
   SELECT t.id, t.short_code, t.official_chat_id, t.zca_group_id, t.report_group_id,
          t.link, t.reference_text, t.required_count, t.deadline, t.status, t.created_at,
          t.remind_count, t.reminded_at, t.reported_at,
+         t.required_actions, t.post_type,
          m.display_name AS group_display_name,
-         (SELECT COUNT(DISTINCT s.uid_from) FROM submissions s WHERE s.task_id = t.id) AS submitted_count
+         CASE
+           WHEN EXISTS (SELECT 1 FROM task_member_progress p WHERE p.task_id = t.id)
+             THEN (SELECT COUNT(*) FROM task_member_progress p WHERE p.task_id = t.id AND p.is_completed = 1)
+           WHEN ? = 'hybrid' AND t.status IN ('collecting', 'overdue')
+             THEN 0
+           ELSE (SELECT COUNT(DISTINCT s.uid_from) FROM submissions s WHERE s.task_id = t.id)
+         END AS submitted_count
   FROM tasks t
   LEFT JOIN group_id_map m ON m.official_chat_id = t.official_chat_id
 `;
 
 export function listRecentTasks(database?: Database.Database, limit = 30): TaskListRow[] {
-  return dbOf(database)
-    .prepare(`${TASK_SELECT} ORDER BY t.created_at DESC LIMIT ?`)
-    .all(limit) as TaskListRow[];
+  const db = dbOf(database);
+  const engine = getTaskproofSetting('taskproof_engine', db);
+  return db.prepare(`${TASK_SELECT} ORDER BY t.created_at DESC LIMIT ?`).all(engine, limit) as TaskListRow[];
 }
 
 /** /tasks trong chat 1-1: chỉ task còn đang thu hoặc quá hạn. */
 export function listOpenTasks(database?: Database.Database, limit = 30): TaskListRow[] {
-  return dbOf(database)
+  const db = dbOf(database);
+  const engine = getTaskproofSetting('taskproof_engine', db);
+  return db
     .prepare(
       `${TASK_SELECT}
        WHERE t.status IN ('collecting', 'overdue')
        ORDER BY t.created_at DESC LIMIT ?`
     )
-    .all(limit) as TaskListRow[];
+    .all(engine, limit) as TaskListRow[];
 }
 
 function openStatusLabel(status: string): string {

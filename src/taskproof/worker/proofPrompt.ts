@@ -5,32 +5,51 @@ export interface ProofPromptInput {
   referenceText: string;
   requiredActions?: Array<'like' | 'cmt' | 'share'>;
   expectedPageName?: string;
+  senderName?: string;
 }
 
 export function buildProofPrompt(params: ProofPromptInput): string {
   const postRule =
     params.postType === 'video'
-      ? 'VIDEO POST: Ignore the paused video frame completely (timestamps vary). Match ONLY the author Page name and the caption opening (if the sample has no caption, match the author Page and video context).'
-      : 'IMAGE POST: Match the author Page name and the caption or embedded poster/photos against Image 1.';
-  const asked = (params.requiredActions ?? []).join(', ');
+      ? '   - VIDEO POST: Ignore the paused video frame completely (timestamps vary). Match ONLY by Page name, caption opening, and video context.'
+      : '   - IMAGE POST: Match by Page name, caption, and embedded photos/poster.';
+  const sender = (params.senderName || '').trim();
   return [
-    'You verify one member screenshot against a Facebook post.',
-    'Image 1 is the SAMPLE post. Do not copy Image 1\'s reaction or commenter onto Image 2.',
-    'Image 2 is the MEMBER PROOF submitted by the member.',
-    params.expectedPageName ? `Expected author Page: "${params.expectedPageName}"` : '',
+    'You verify a Facebook task-proof screenshot.',
+    'Image 1 is the SAMPLE of the target post. Do not copy Image 1\'s reactions or comments onto Image 2.',
+    'Image 2 is the MEMBER PROOF submitted by the group member.',
+    ...(params.expectedPageName ? [`Expected author Page: "${params.expectedPageName}"`] : []),
+    ...(sender ? [`Submitting member: "${sender}"`] : []),
     `Reference caption: "${params.referenceText || ''}"`,
-    asked ? `This task requires: ${asked}. Still set every flag independently from Image 2.` : '',
-    'is_facebook_ui is true when Image 2 is a Facebook screen (including dark mode, cropped views, or Vietnamese UI: Thích, Bình luận, Chia sẻ).',
-    'First, read the author Page name directly above the post timestamp (inside the embedded card if shared) into detected_page_name. The personal name at the top of a profile is the member, not the Page.',
-    'is_same_post is true ONLY when detected_page_name matches Image 1 / Expected author Page (allow trailing truncation ending in "..." when the visible prefix matches, but a different page reposting identical content is FALSE) AND the post content matches Image 1 (prefix before "... xem thêm" / "... More" counts).',
+    '',
+    'Inspect ONLY Image 2 and fill these fields in order:',
+    '1. detected_page_name: the Facebook Page name directly above the post timestamp (inside the bordered inner card if shared onto a personal profile). Do not put the personal profile owner\'s name here. Leave "" only if no Facebook post header is visible.',
+    '2. screen_type:',
+    '   - "shared_post" when Image 2 shows an individual person sharing/embedding the Page post on their own profile or timeline (either a personal profile header/tabs above the post, OR an outer personal post header wrapping a bordered inner Page card). If the top/outer account is an organization/Fanpage or the same Page as the post, it is NOT "shared_post". Do not require "shared" / "đã chia sẻ".',
+    '   - "original_post" when Image 2 shows the Page\'s own post directly (feed view, post detail, or post with comments open).',
+    '   - "other" otherwise.',
+    '3. left_icon: inspect ONLY the post\'s Like/Reaction action button on Image 2 — it appears in one of two Facebook layouts:',
+    '   - Compact bar: the single leftmost icon immediately left of the first count number ([icon] [count]  [comment] [count]  [share] [count]).',
+    '   - Classic button bar: the leftmost Thích / Like button ([icon] Thích  |  Bình luận  |  Chia sẻ).',
+    '   Ignore small overlapping colored reaction-summary circles at the far right of the row or on a separate reaction-count line. Return:',
+    '   - "solid-blue" when that Like button/thumb is filled solid blue (or blue Thích/Like text + blue thumb)',
+    '   - "solid-red" when that Like button shows a solid red heart or another filled colored reaction',
+    '   - "gray-outline" when that Like thumb is hollow/unfilled (gray outline on light mode, or white/light-gray outline on dark mode)',
+    '   - "not-visible" only if no post action bar is visible on Image 2',
+    '4. matched_commenter: look at posted comment rows below the action bar (avatar + bold author name + text, emoji, heart, or standalone sticker; ignore empty "Viết bình luận..." / "Write a comment..." input boxes and comment counts).',
+    '   - Return the commenter\'s name if a comment\'s author name is reasonably similar to Submitting member (ignore accents, word order, shortened/partial name, or minor spelling differences).',
+    '   - Otherwise, if Submitting member is absent or uses a different alias, return the author name ONLY if that comment is marked "Vừa xong" / "Just now".',
+    '   - Return "" if screen_type is not "original_post" or no qualifying comment is visible.',
+    '5. is_facebook_ui: true if Image 2 is a Facebook mobile or web screen (light or dark mode, any language, cropped or full).',
+    '6. is_same_post: true ONLY if detected_page_name matches Image 1 / Expected author Page (allow trailing "..." truncation if the visible prefix matches; a different Page reposting the same content is false) AND the post content matches Image 1 (a truncated caption ending in "... xem thêm" / "... More" counts).',
     postRule,
-    'has_shared is true ONLY when Image 2 shows this post shared on an individual person\'s personal Facebook profile or personal timeline (an individual human name as the profile header above tabs like Tất cả, Bài viết, Ảnh, Photos, Reels, Quản lý bài viết, or as the outer personal post author wrapping the embedded Page card). If the outer account or top header is an organization/Fanpage name rather than an individual human name, or Image 2 is the original Page post itself, has_shared is FALSE. Do not require the word "shared"/"đã chia sẻ".',
-    'Set left_icon from the single icon immediately LEFT of the like count number on Image 2 (or the Thích/Like button itself if highlighted): solid-blue, solid-red, gray-outline, or not-visible. Only count solid-blue or solid-red when the icon interior is completely filled with blue or red color; an unfilled/hollow outline thumb whose interior matches the light or dark background is ALWAYS gray-outline. Ignore colored reaction badges to the right of the number or at the far right of the row.',
-    'has_liked is true only when Image 2 is the original post (not a shared profile post) and left_icon is solid-blue or solid-red.',
-    'has_commented is true when Image 2 is the original post and shows a posted comment below the post (small round avatar + bold person\'s name + ANY content: text, standalone sticker without a gray bubble, heart, or emoji, usually with "Vừa xong", "Just now", "1 phút", or "Thích · Phản hồi" / "Thích · Trả lời"). Do NOT count an empty "Viết bình luận..." / "Write a comment..." input box or a comment count alone. On a shared profile screenshot, has_commented is FALSE.',
-    'Set each flag independently. confidence is 0 to 1 for is_same_post. reject_reason is empty when is_same_post is true.',
-    'Return JSON with detected_page_name, left_icon, is_facebook_ui, is_same_post, has_liked, has_commented, has_shared, confidence, reject_reason.',
+    '7. has_liked: true ONLY if screen_type is "original_post" and left_icon is "solid-blue" or "solid-red".',
+    '8. has_commented: true ONLY if screen_type is "original_post" and matched_commenter is non-empty.',
+    '9. has_shared: true ONLY if screen_type is "shared_post" and is_same_post is true.',
+    '10. confidence: 0.0 to 1.0 for is_same_post. reject_reason: short Vietnamese reason if is_same_post is false, else "".',
+    '',
+    'Return JSON with keys in this exact order: detected_page_name, screen_type, left_icon, matched_commenter, is_facebook_ui, is_same_post, has_liked, has_commented, has_shared, confidence, reject_reason.',
   ]
-    .filter(Boolean)
+    .filter((line) => line !== undefined)
     .join('\n');
 }

@@ -550,6 +550,45 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
       })
     ).toMatchObject({ has_shared: true, has_liked: false, has_commented: false });
 
+    expect(
+      normalizeProofAnalysis({
+        is_facebook_ui: true,
+        is_same_post: true,
+        screen_type: 'original_post',
+        matched_commenter: 'Đăng Khoa',
+        has_liked: false,
+        has_commented: false,
+        has_shared: false,
+        left_icon: 'gray-outline',
+      })
+    ).toMatchObject({ has_commented: true, has_shared: false, has_liked: false, matched_commenter: 'Đăng Khoa' });
+
+    expect(
+      normalizeProofAnalysis({
+        is_facebook_ui: true,
+        is_same_post: true,
+        screen_type: 'shared_post',
+        matched_commenter: 'An',
+        has_liked: false,
+        has_commented: false,
+        has_shared: false,
+        left_icon: 'solid-blue',
+      })
+    ).toMatchObject({ has_shared: true, has_liked: false, has_commented: false });
+
+    expect(
+      normalizeProofAnalysis({
+        is_facebook_ui: true,
+        is_same_post: true,
+        screen_type: 'original_post',
+        matched_commenter: '',
+        has_liked: false,
+        has_commented: true,
+        has_shared: false,
+        left_icon: 'gray-outline',
+      })
+    ).toMatchObject({ has_commented: false, has_shared: false });
+
     expect(isPageNameMatch('Ban CHQS phường Tân Khán...', 'Ban CHQS phường Tân Khánh - TP. Hồ Chí Minh')).toBe(true);
     expect(isPageNameMatch('Quân sự Tân Khánh', 'BÌNH DƯƠNG QUÊ TÔI')).toBe(false);
 
@@ -596,6 +635,7 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
       expect.objectContaining({
         expectedPageName: 'Quân sự Tân Khánh - Vững bước tiến lên',
         referenceText: 'Nhân kỷ niệm',
+        senderName: 'An',
       })
     );
   });

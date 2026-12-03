@@ -292,8 +292,10 @@ taskproofWebRouter.get('/api/taskproof', (_req: Request, res: Response) => {
     for (const key of TASKPROOF_UI_SETTING_KEYS) {
       settings[key] = all[key] as never;
     }
+    const engineMode = all.taskproof_engine === 'sift' ? 'sift' : 'hybrid';
     res.json({
       success: true,
+      engine: { mode: engineMode, notice: engineNotice(engineMode) },
       settings,
       maps: listGroupMaps(),
       members: listTaskproofMembers(),

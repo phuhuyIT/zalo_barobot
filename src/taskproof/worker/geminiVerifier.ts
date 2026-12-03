@@ -136,6 +136,8 @@ export interface ProofAnalysis {
   reject_reason: string;
   left_icon?: string;
   detected_page_name?: string;
+  screen_type?: string;
+  matched_commenter?: string;
 }
 
 export interface SamplePostMeta {
@@ -164,24 +166,44 @@ export function isPageNameMatch(detected: string, expected: string): boolean {
   return false;
 }
 
-/** Chuẩn hóa cờ trả về từ Gemini để tránh mâu thuẫn nội tại giữa left_icon, has_shared, has_liked, has_commented. */
+/** Chuẩn hóa cờ trả về từ Gemini để tránh mâu thuẫn nội tại giữa screen_type, left_icon, matched_commenter, has_shared, has_liked, has_commented. */
 export function normalizeProofAnalysis(parsed: Partial<ProofAnalysis>): ProofAnalysis {
   const leftIcon = typeof parsed.left_icon === 'string' ? parsed.left_icon.trim().toLowerCase() : '';
   const detectedPageName =
     typeof parsed.detected_page_name === 'string' ? parsed.detected_page_name.trim() : '';
+  const screenType =
+    typeof parsed.screen_type === 'string' ? parsed.screen_type.trim().toLowerCase() : '';
+  const matchedCommenter =
+    typeof parsed.matched_commenter === 'string' ? parsed.matched_commenter.trim() : '';
   const isSamePost = Boolean(parsed.is_same_post);
-  const hasShared = Boolean(parsed.has_shared);
 
-  let hasLiked = Boolean(parsed.has_liked);
-  let hasCommented = Boolean(parsed.has_commented);
+  let hasShared: boolean;
+  if (screenType === 'shared_post') {
+    hasShared = isSamePost;
+  } else if (screenType === 'original_post' || screenType === 'other') {
+    hasShared = false;
+  } else {
+    hasShared = Boolean(parsed.has_shared);
+  }
 
-  if (hasShared) {
+  let hasLiked: boolean;
+  if (hasShared || screenType === 'shared_post' || screenType === 'other') {
     hasLiked = false;
-    hasCommented = false;
   } else if (leftIcon === 'solid-blue' || leftIcon === 'solid-red') {
     hasLiked = true;
   } else if (leftIcon === 'gray-outline' || leftIcon === 'not-visible') {
     hasLiked = false;
+  } else {
+    hasLiked = Boolean(parsed.has_liked);
+  }
+
+  let hasCommented: boolean;
+  if (hasShared || screenType === 'shared_post' || screenType === 'other') {
+    hasCommented = false;
+  } else if (typeof parsed.matched_commenter === 'string') {
+    hasCommented = matchedCommenter.length > 0;
+  } else {
+    hasCommented = Boolean(parsed.has_commented);
   }
 
   const isFacebookUi =
@@ -197,6 +219,8 @@ export function normalizeProofAnalysis(parsed: Partial<ProofAnalysis>): ProofAna
     reject_reason: String(parsed.reject_reason || ''),
     ...(leftIcon ? { left_icon: leftIcon } : {}),
     ...(detectedPageName ? { detected_page_name: detectedPageName } : {}),
+    ...(screenType ? { screen_type: screenType } : {}),
+    ...(matchedCommenter ? { matched_commenter: matchedCommenter } : {}),
   };
 }
 
@@ -225,6 +249,7 @@ async function generateJson(parts: unknown[]): Promise<unknown> {
   if (configuredCount === 0) throw new GeminiConfigError('GEMINI_API_KEY missing');
 
   return withGeminiSlot(async () => {
+    let includeThinkingOff = true;
     for (let keyAttempt = 0; keyAttempt < configuredCount; keyAttempt += 1) {
       const acquired = defaultGeminiKeyPool.acquireKey();
       if (acquired.key === null) {
@@ -248,13 +273,24 @@ async function generateJson(parts: unknown[]): Promise<unknown> {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               contents: [{ parts }],
-              generationConfig: { temperature: 0, responseMimeType: 'application/json' },
+              generationConfig: {
+                temperature: 0,
+                ...(includeThinkingOff ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
+                responseMimeType: 'application/json',
+              },
             }),
             signal: AbortSignal.timeout(GEMINI_FETCH_TIMEOUT_MS),
           }
         );
       } catch {
         throw new GeminiTransientError('gemini network');
+      }
+
+      if (response.status === 400 && includeThinkingOff) {
+        await response.body?.cancel().catch(() => undefined);
+        includeThinkingOff = false;
+        keyAttempt -= 1;
+        continue;
       }
 
       if (response.status === 429) {
@@ -335,6 +371,7 @@ export async function analyzeProofAgainstSample(params: {
   referenceText: string;
   requiredActions?: Array<'like' | 'cmt' | 'share'>;
   expectedPageName?: string;
+  senderName?: string;
 }): Promise<ProofAnalysis> {
   const prompt = buildProofPrompt(params);
 

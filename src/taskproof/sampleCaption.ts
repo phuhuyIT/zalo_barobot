@@ -353,7 +353,8 @@ export async function recordAdminSampleProof(
   const storedPath = path.join(dir, 'sample.jpg');
   await fsp.writeFile(storedPath, image);
   db.prepare(`UPDATE tasks SET sample_stored_path = ? WHERE id = ?`).run(storedPath, input.taskId);
-  if (getTaskproofSetting('taskproof_engine', db) === 'hybrid' && geminiApiKey()) {
+  const isHybrid = getTaskproofSetting('taskproof_engine', db) === 'hybrid';
+  if (isHybrid && geminiApiKey()) {
     try {
       const sampleJpeg = await compressProofJpeg(image).catch(() => image);
       const meta = await analyzeSamplePost(sampleJpeg);
@@ -372,6 +373,10 @@ export async function recordAdminSampleProof(
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[TaskProof] Không đọc được ảnh mẫu bằng Gemini:', msg);
     }
+  }
+  if (isHybrid) {
+    clearSamplePending(input.adminChatId, db, pendingCreatedAt);
+    return 'Đã lưu ảnh mẫu để đối chiếu minh chứng.';
   }
 
   const member = resolveAdminMember(input.zcaGroupId, db);
