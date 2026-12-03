@@ -328,4 +328,121 @@ describe('Task-proof Web UI API (Step 12)', () => {
     expect(siftData.engine).toEqual({ mode: 'sift', notice: SIFT_FALLBACK_NOTE });
   });
 
+  it('returns per-member action progress in GET /api/taskproof/tasks/:shortCode/progress', async () => {
+    const notFound = await fetch(`${baseUrl}/api/taskproof/tasks/NOPE99/progress`);
+    expect(notFound.status).toBe(404);
+
+    db.prepare(
+      `INSERT INTO group_id_map (official_chat_id, zca_group_id, display_name, linked_at, linked_by_uid)
+       VALUES ('off_1', 'zca-1', 'Tiểu đội 1', 1, NULL)`
+    ).run();
+
+    await fetch(`${baseUrl}/api/taskproof/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        official_bot_uid: 'bot_official',
+        zca_own_uid: 'zca_self',
+        remind_exclude_uids: 'u_excluded',
+      }),
+    });
+
+    const insertMember = db.prepare(
+      `INSERT INTO group_members_cache (zca_group_id, user_id, display_name, updated_at)
+       VALUES ('zca-1', ?, ?, 1)`
+    );
+    insertMember.run('u1', 'An');
+    insertMember.run('u2', 'Bình');
+    insertMember.run('u3', 'Chi');
+    insertMember.run('u4', 'Dũng');
+    insertMember.run('bot_official', 'Official');
+    insertMember.run('zca_self', 'Sub account');
+    insertMember.run('bot_named', 'Bot culi của Baro');
+    insertMember.run('u_excluded', 'Excluded Member');
+
+    // Hybrid task: ["like","share"]
+    db.prepare(
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+        link, reference_text, required_count, deadline, status, created_at, remind_count,
+        required_actions, post_type)
+       VALUES ('t-hyb', 'HYB100', 'off_1', 'zca-1', 'rep', 'https://fb.com/1', 'cap', 4, 99999, 'collecting', 20, 0, '["like","share"]', 'video')`
+    ).run();
+    db.prepare(
+      `INSERT INTO task_member_progress
+         (task_id, uid_from, display_name, has_liked, has_commented, has_shared, is_completed, updated_at, completed_at)
+       VALUES
+         ('t-hyb', 'u1', 'An', 0, 0, 1, 0, 10, NULL),
+         ('t-hyb', 'u2', 'Bình', 0, 0, 1, 0, 11, NULL),
+         ('t-hyb', 'u3', 'Chi', 1, 0, 1, 1, 12, 12)`
+    ).run();
+
+    const hybRes = await fetch(`${baseUrl}/api/taskproof/tasks/hyb100/progress`);
+    expect(hybRes.status).toBe(200);
+    const hyb = await hybRes.json();
+    expect(hyb.success).toBe(true);
+    expect(hyb.mode).toBe('hybrid');
+    expect(hyb.required_actions).toEqual(['like', 'share']);
+    expect(hyb.cache_available).toBe(true);
+    expect(hyb.task).toMatchObject({
+      short_code: 'HYB100',
+      status: 'collecting',
+      post_type: 'video',
+      group_display_name: 'Tiểu đội 1',
+    });
+    expect(hyb.summary).toEqual({
+      total: 4,
+      done: 1,
+      partial: 2,
+      missing: 1,
+      required_count: 4,
+    });
+    // Sorted: partial (An, Bình) -> missing (Dũng) -> done (Chi)
+    expect(hyb.members.map((m: { user_id: string; status: string }) => [m.user_id, m.status])).toEqual([
+      ['u1', 'partial'],
+      ['u2', 'partial'],
+      ['u4', 'missing'],
+      ['u3', 'done'],
+    ]);
+    expect(hyb.members[0]).toMatchObject({
+      user_id: 'u1',
+      has_liked: false,
+      has_shared: true,
+      done_actions: ['share'],
+      missing_actions: ['like'],
+    });
+    expect(hyb.members[3]).toMatchObject({
+      user_id: 'u3',
+      has_liked: true,
+      has_shared: true,
+      done_actions: ['like', 'share'],
+      missing_actions: [],
+    });
+
+    // Legacy / SIFT completed task (no task_member_progress rows)
+    db.prepare(
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+        link, reference_text, required_count, deadline, status, created_at, remind_count,
+        required_actions, post_type)
+       VALUES ('t-sift', 'SFT100', 'off_1', 'zca-1', 'rep', 'https://fb.com/2', 'cap', 4, 99999, 'completed', 10, 0, '["like"]', 'image')`
+    ).run();
+    db.prepare(
+      `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, match_score, created_at, proof_origin)
+       VALUES ('s1', 't-sift', 'u1', 'An', 'https://img', 0.9, 5, 'group')`
+    ).run();
+
+    const siftRes = await fetch(`${baseUrl}/api/taskproof/tasks/SFT100/progress`);
+    expect(siftRes.status).toBe(200);
+    const sift = await siftRes.json();
+    expect(sift.mode).toBe('sift');
+    expect(sift.summary).toEqual({
+      total: 4,
+      done: 1,
+      partial: 0,
+      missing: 3,
+      required_count: 4,
+    });
+    expect(sift.members.find((m: { user_id: string }) => m.user_id === 'u1')?.status).toBe('done');
+    expect(sift.members.find((m: { user_id: string }) => m.user_id === 'u4')?.status).toBe('missing');
+  });
+
 });

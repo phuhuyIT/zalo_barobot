@@ -2277,53 +2277,213 @@
 
       <!-- Section C: Open / recent tasks -->
       <div class="liquid-glass-subtle rounded-2xl p-4 sm:p-6 border border-white/10 space-y-4">
-        <h3 class="text-sm font-semibold text-zinc-100">Việc đang mở</h3>
-        <div class="overflow-x-auto">
-          <table class="min-w-full text-sm">
-            <thead>
-              <tr class="text-left text-xs text-zinc-400 border-b">
-                <th class="py-2 pr-3">Mã</th>
-                <th class="py-2 pr-3">Yêu cầu</th>
-                <th class="py-2 pr-3">Tiến độ</th>
-                <th class="py-2 pr-3">Trạng thái</th>
-                <th class="py-2 pr-3">Nhóm</th>
-                <th class="py-2"></th>
-              </tr>
-            </thead>
-            <tbody>
-              <template x-for="t in taskproofTasks" :key="t.id">
-                <tr class="border-b border-white/[0.06]">
-                  <td class="py-2 pr-3 font-mono font-semibold" x-text="t.short_code"></td>
-                  <td class="py-2 pr-3 text-xs">
-                    <span class="text-zinc-200" x-text="taskActionsLabel(t.required_actions)"></span>
-                    <span
-                      class="ml-1.5 inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold"
-                      :class="t.post_type === 'video' ? 'bg-violet-400/15 text-violet-300' : 'bg-white/10 text-zinc-300'"
-                      x-text="taskPostTypeLabel(t.post_type)"
-                    ></span>
-                  </td>
-                  <td class="py-2 pr-3" x-text="t.submitted_count + '/' + t.required_count"></td>
-                  <td class="py-2 pr-3" x-text="taskStatusLabel(t.status)"></td>
-                  <td class="py-2 pr-3 text-xs" x-text="t.group_display_name || t.zca_group_id || 'chưa liên kết nhóm'"></td>
-                  <td class="py-2 text-right space-x-2">
-                    <button
-                      x-show="t.status === 'collecting' || t.status === 'overdue'"
-                      @click="dongTask(t.short_code)"
-                      class="text-sky-400 text-xs font-semibold hover:bg-sky-400/10 px-2 py-1 rounded-lg"
-                    >Đóng</button>
-                    <button
-                      x-show="t.status === 'collecting' || t.status === 'overdue'"
-                      @click="huyTask(t.short_code)"
-                      class="text-rose-400 text-xs font-semibold hover:bg-rose-400/10 px-2 py-1 rounded-lg"
-                    >Hủy</button>
-                  </td>
-                </tr>
-              </template>
-              <tr x-show="taskproofTasks.length === 0">
-                <td colspan="6" class="py-6 text-zinc-400 text-sm">Chưa có việc nào.</td>
-              </tr>
-            </tbody>
-          </table>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h3 class="text-sm font-semibold text-zinc-100">Việc đang mở</h3>
+            <span
+              x-show="activeTaskproofCount() > 0"
+              class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-400/15 text-sky-300 border border-sky-400/30"
+              x-text="activeTaskproofCount() + ' đang mở'"
+            ></span>
+          </div>
+          <button
+            type="button"
+            @click="fetchTaskproofData()"
+            :disabled="loadingTaskproof"
+            class="btn text-xs"
+          >
+            <span x-text="loadingTaskproof ? 'Đang tải…' : 'Tải lại'"></span>
+          </button>
+        </div>
+
+        <div class="space-y-2.5">
+          <template x-for="t in orderedTaskproofTasks()" :key="t.id">
+            <div
+              class="rounded-xl border overflow-hidden transition-colors"
+              :class="t.status === 'overdue' ? 'border-amber-400/30 bg-amber-400/[0.03]' : (t.status === 'collecting' ? 'border-sky-400/25 bg-sky-400/[0.03]' : 'border-white/[0.08] bg-white/[0.02]')"
+            >
+              <div
+                @click="toggleTaskExpand(t.short_code)"
+                class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-3.5 py-3 cursor-pointer hover:bg-white/[0.03]"
+              >
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
+                  <span class="text-xs text-zinc-400 w-3 inline-block text-center" x-text="taskproofExpanded[t.short_code] ? '▾' : '▸'"></span>
+                  <span class="font-mono font-semibold text-sm text-zinc-100" x-text="t.short_code"></span>
+                  <span
+                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border"
+                    :class="taskStatusBadgeClass(t.status)"
+                    x-text="taskStatusLabel(t.status)"
+                  ></span>
+                  <span class="text-xs text-zinc-200" x-text="taskActionsLabel(t.required_actions)"></span>
+                  <span
+                    class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold"
+                    :class="t.post_type === 'video' ? 'bg-violet-400/15 text-violet-300' : 'bg-white/10 text-zinc-300'"
+                    x-text="taskPostTypeLabel(t.post_type)"
+                  ></span>
+                  <span class="text-xs font-semibold text-zinc-100" x-text="t.submitted_count + '/' + t.required_count + ' xong'"></span>
+                  <span class="text-xs text-zinc-400 truncate" x-text="t.group_display_name || t.zca_group_id || 'chưa liên kết nhóm'"></span>
+                  <a
+                    x-show="t.link && /^https?:\/\//i.test(t.link)"
+                    :href="t.link"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    @click.stop
+                    class="text-xs text-sky-400 hover:underline"
+                  >Bài viết ↗</a>
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0 justify-end">
+                  <button
+                    type="button"
+                    @click.stop="toggleTaskExpand(t.short_code)"
+                    class="text-zinc-300 text-xs font-semibold hover:bg-white/10 px-2.5 py-1 rounded-lg"
+                    x-text="taskproofExpanded[t.short_code] ? 'Thu gọn' : 'Chi tiết'"
+                  ></button>
+                  <button
+                    type="button"
+                    x-show="t.status === 'collecting' || t.status === 'overdue'"
+                    @click.stop="dongTask(t.short_code)"
+                    class="text-sky-400 text-xs font-semibold hover:bg-sky-400/10 px-2.5 py-1 rounded-lg"
+                  >Đóng</button>
+                  <button
+                    type="button"
+                    x-show="t.status === 'collecting' || t.status === 'overdue'"
+                    @click.stop="huyTask(t.short_code)"
+                    class="text-rose-400 text-xs font-semibold hover:bg-rose-400/10 px-2.5 py-1 rounded-lg"
+                  >Hủy</button>
+                </div>
+              </div>
+
+              <!-- Inline member progress detail -->
+              <div
+                x-show="taskproofExpanded[t.short_code]"
+                class="border-t border-white/[0.08] bg-black/20 px-3.5 py-3 space-y-3"
+              >
+                <p
+                  x-show="taskproofProgressLoading[t.short_code] && !taskproofProgress[t.short_code]"
+                  class="text-xs text-zinc-400"
+                >Đang tải tiến độ thành viên…</p>
+                <p
+                  x-show="taskproofProgressError[t.short_code]"
+                  class="text-xs text-rose-300"
+                  x-text="taskproofProgressError[t.short_code]"
+                ></p>
+
+                <template x-if="taskproofProgress[t.short_code]">
+                  <div class="space-y-3">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span
+                          class="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300 font-semibold"
+                          x-text="'Đã xong: ' + taskproofProgress[t.short_code].summary.done"
+                        ></span>
+                        <span
+                          x-show="taskproofProgress[t.short_code].mode === 'hybrid' && taskproofProgress[t.short_code].summary.partial > 0"
+                          class="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 font-semibold"
+                          x-text="'Làm dở: ' + taskproofProgress[t.short_code].summary.partial"
+                        ></span>
+                        <span
+                          class="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-400/15 text-rose-300 font-semibold"
+                          x-text="'Chưa làm: ' + taskproofProgress[t.short_code].summary.missing"
+                        ></span>
+                        <span
+                          class="text-zinc-400 ml-1"
+                          x-text="'(Tổng ' + taskproofProgress[t.short_code].summary.total + ' người · mục tiêu ' + taskproofProgress[t.short_code].summary.required_count + ')'"
+                        ></span>
+                      </div>
+
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <div class="inline-flex rounded-lg bg-white/5 p-0.5 border border-white/10 text-[11px]">
+                          <button
+                            type="button"
+                            @click="taskproofProgressFilter[t.short_code] = 'all'"
+                            class="px-2 py-1 rounded-md font-semibold"
+                            :class="(taskproofProgressFilter[t.short_code] || 'all') === 'all' ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'"
+                          >Tất cả</button>
+                          <button
+                            type="button"
+                            @click="taskproofProgressFilter[t.short_code] = 'pending'"
+                            class="px-2 py-1 rounded-md font-semibold"
+                            :class="taskproofProgressFilter[t.short_code] === 'pending' ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'"
+                          >Chưa xong</button>
+                          <button
+                            type="button"
+                            @click="taskproofProgressFilter[t.short_code] = 'done'"
+                            class="px-2 py-1 rounded-md font-semibold"
+                            :class="taskproofProgressFilter[t.short_code] === 'done' ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'"
+                          >Đã xong</button>
+                        </div>
+                        <button
+                          type="button"
+                          @click.stop="fetchTaskProgress(t.short_code)"
+                          :disabled="taskproofProgressLoading[t.short_code]"
+                          class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white/5 hover:bg-white/10 text-zinc-200 disabled:opacity-60"
+                        >
+                          <span x-text="taskproofProgressLoading[t.short_code] ? 'Đang tải…' : 'Làm mới'"></span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <p
+                      x-show="!taskproofProgress[t.short_code].cache_available && taskproofProgress[t.short_code].members.length === 0"
+                      class="text-xs text-zinc-400"
+                    >
+                      Chưa có danh sách thành viên nhóm. Bấm "Tải tên" ở mục trên (hoặc /nhac) để hiện danh sách người chưa làm.
+                    </p>
+
+                    <div
+                      x-show="taskproofProgress[t.short_code].members.length > 0"
+                      class="max-h-80 overflow-y-auto space-y-1.5 pr-1"
+                    >
+                      <template x-for="m in filteredProgressMembers(t.short_code)" :key="t.short_code + '-' + m.user_id">
+                        <div
+                          class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+                          :class="m.status === 'done' ? 'border-emerald-400/20 bg-emerald-400/[0.05]' : (m.status === 'partial' ? 'border-amber-400/25 bg-amber-400/[0.06]' : 'border-white/[0.06] bg-white/[0.02]')"
+                        >
+                          <div class="flex items-center gap-2 min-w-0">
+                            <span class="font-medium text-zinc-100 truncate" x-text="m.display_name"></span>
+                            <span
+                              class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0"
+                              :class="m.status === 'done' ? 'bg-emerald-400/15 text-emerald-300' : (m.status === 'partial' ? 'bg-amber-400/15 text-amber-300' : 'bg-rose-400/15 text-rose-300')"
+                              x-text="m.status === 'done' ? 'Đã xong' : (m.status === 'partial' ? ('Thiếu ' + m.missing_actions.map((a) => actionShortLabel(a)).join(', ')) : 'Chưa làm')"
+                            ></span>
+                          </div>
+
+                          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <template x-if="taskproofProgress[t.short_code].mode === 'hybrid'">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <template x-for="act in taskproofProgress[t.short_code].required_actions" :key="m.user_id + '-' + act">
+                                  <span
+                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                                    :class="m.done_actions.includes(act) ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
+                                    x-text="(m.done_actions.includes(act) ? '✓ ' : '✗ ') + actionShortLabel(act)"
+                                  ></span>
+                                </template>
+                              </div>
+                            </template>
+                            <template x-if="taskproofProgress[t.short_code].mode === 'sift'">
+                              <span
+                                class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                                :class="m.status === 'done' ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
+                                x-text="m.status === 'done' ? '✓ Đã nộp (SIFT)' : '✗ Chưa nộp'"
+                              ></span>
+                            </template>
+                          </div>
+                        </div>
+                      </template>
+
+                      <p
+                        x-show="filteredProgressMembers(t.short_code).length === 0"
+                        class="text-xs text-zinc-400 py-2"
+                      >Không có thành viên nào trong bộ lọc này.</p>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+
+          <p x-show="taskproofTasks.length === 0" class="py-4 text-zinc-400 text-sm">Chưa có việc nào.</p>
         </div>
       </div>
     </div>
@@ -2728,6 +2888,11 @@
         loadingTaskproofMembers: false,
         taskproofMaps: [],
         taskproofTasks: [],
+        taskproofExpanded: {},
+        taskproofProgress: {},
+        taskproofProgressLoading: {},
+        taskproofProgressError: {},
+        taskproofProgressFilter: {},
         newGroupMap: { official_chat_id: '', zca_group_id: '', display_name: '' },
 
         overviewDate: vietnamTodayIso(),
@@ -2873,6 +3038,78 @@
 
         taskPostTypeLabel(postType) {
           return postType === 'video' ? 'Video' : 'Ảnh';
+        },
+
+        actionShortLabel(action) {
+          const labels = { like: 'Like', cmt: 'Bình luận', share: 'Chia sẻ' };
+          return labels[action] || action;
+        },
+
+        taskStatusBadgeClass(status) {
+          const map = {
+            collecting: 'bg-sky-400/15 text-sky-300 border-sky-400/30',
+            overdue: 'bg-amber-400/15 text-amber-300 border-amber-400/30',
+            completed: 'bg-emerald-400/15 text-emerald-300 border-emerald-400/30',
+            cancelled: 'bg-rose-400/15 text-rose-300 border-rose-400/30',
+          };
+          return map[status] || 'bg-white/10 text-zinc-300 border-white/15';
+        },
+
+        orderedTaskproofTasks() {
+          const tasks = Array.isArray(this.taskproofTasks) ? this.taskproofTasks : [];
+          const isOpen = (s) => s === 'collecting' || s === 'overdue';
+          return [
+            ...tasks.filter((t) => isOpen(t.status)),
+            ...tasks.filter((t) => !isOpen(t.status)),
+          ];
+        },
+
+        activeTaskproofCount() {
+          return (this.taskproofTasks || []).filter(
+            (t) => t.status === 'collecting' || t.status === 'overdue'
+          ).length;
+        },
+
+        filteredProgressMembers(shortCode) {
+          const detail = this.taskproofProgress && this.taskproofProgress[shortCode];
+          if (!detail || !Array.isArray(detail.members)) return [];
+          const filter = (this.taskproofProgressFilter && this.taskproofProgressFilter[shortCode]) || 'all';
+          if (filter === 'done') return detail.members.filter((m) => m.status === 'done');
+          if (filter === 'pending') return detail.members.filter((m) => m.status !== 'done');
+          return detail.members;
+        },
+
+        async fetchTaskProgress(shortCode) {
+          if (!shortCode) return;
+          this.taskproofProgressLoading = { ...this.taskproofProgressLoading, [shortCode]: true };
+          this.taskproofProgressError = { ...this.taskproofProgressError, [shortCode]: '' };
+          try {
+            const res = await fetch('/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/progress');
+            const data = await this.readApiJson(res);
+            if (!data.success) {
+              this.taskproofProgressError = {
+                ...this.taskproofProgressError,
+                [shortCode]: data.error || 'Không tải được tiến độ',
+              };
+              return;
+            }
+            this.taskproofProgress = { ...this.taskproofProgress, [shortCode]: data };
+          } catch (e) {
+            this.taskproofProgressError = {
+              ...this.taskproofProgressError,
+              [shortCode]: e.message || 'Không tải được tiến độ',
+            };
+          } finally {
+            this.taskproofProgressLoading = { ...this.taskproofProgressLoading, [shortCode]: false };
+          }
+        },
+
+        async toggleTaskExpand(shortCode) {
+          const next = !this.taskproofExpanded[shortCode];
+          this.taskproofExpanded = { ...this.taskproofExpanded, [shortCode]: next };
+          if (next && !this.taskproofProgress[shortCode]) {
+            await this.fetchTaskProgress(shortCode);
+          }
         },
 
         pageName() {
@@ -3724,6 +3961,20 @@
             this.taskproofMembers = data.members || [];
             this.taskproofMaps = data.maps || [];
             this.taskproofTasks = data.tasks || [];
+            if (Object.keys(this.taskproofExpanded || {}).length === 0) {
+              const autoExpand = {};
+              const active = this.taskproofTasks
+                .filter((t) => t.status === 'collecting' || t.status === 'overdue')
+                .slice(0, 3);
+              for (const t of active) autoExpand[t.short_code] = true;
+              this.taskproofExpanded = autoExpand;
+            }
+            const expandedCodes = this.taskproofTasks
+              .filter((t) => this.taskproofExpanded && this.taskproofExpanded[t.short_code])
+              .map((t) => t.short_code);
+            if (expandedCodes.length > 0) {
+              await Promise.all(expandedCodes.map((code) => this.fetchTaskProgress(code)));
+            }
           } catch (e) {
             this.showToast(e.message, 'error');
           } finally {

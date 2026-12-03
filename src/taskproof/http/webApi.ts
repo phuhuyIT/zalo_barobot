@@ -22,6 +22,7 @@ import {
   TaskproofSettings,
 } from '../records/settings';
 import { listRecentTasks } from '../records/tasks';
+import { getTaskProgressDetail } from '../records/taskProgress';
 import { getTaskByExactShortCode } from '../commands/shortCode';
 import { kickTaskCompletionReport } from '../records/report';
 import { SIFT_FALLBACK_NOTE } from '../engineMode';
@@ -147,6 +148,25 @@ taskproofWebRouter.delete('/api/taskproof/group-map/:officialChatId', (req: Requ
 taskproofWebRouter.get('/api/taskproof/tasks', (_req: Request, res: Response) => {
   try {
     res.json({ success: true, tasks: listRecentTasks() });
+  } catch (error: unknown) {
+    handleRouteError(res, error);
+  }
+});
+
+taskproofWebRouter.get('/api/taskproof/tasks/:shortCode/progress', (req: Request, res: Response) => {
+  try {
+    const code = String(req.params.shortCode || '');
+    const task = getTaskByExactShortCode(getDatabase(), code);
+    if (!task) {
+      res.status(404).json({ success: false, error: 'task not found' });
+      return;
+    }
+    const detail = getTaskProgressDetail(task.id);
+    if (!detail) {
+      res.status(404).json({ success: false, error: 'task not found' });
+      return;
+    }
+    res.json({ success: true, ...detail });
   } catch (error: unknown) {
     handleRouteError(res, error);
   }
