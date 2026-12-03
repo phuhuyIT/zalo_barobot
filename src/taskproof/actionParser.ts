@@ -19,9 +19,9 @@ export const ACTION_LABELS: Record<ActionType, string> = {
 
 /** Cách chụp từng việc. Like và Bình luận có thể chung một ảnh bài gốc. Share là ảnh trang cá nhân. */
 const PROOF_LINE: Record<ActionType, string> = {
-  like: 'Like/Cảm xúc: một ảnh bài gốc, thấy bạn đã bấm cảm xúc.',
-  cmt: 'Bình luận: một ảnh bài gốc, thấy đúng bình luận của bạn. Có thể chung một ảnh với Like.',
-  share: 'Chia sẻ: một ảnh riêng, bài đang nằm trên trang cá nhân Facebook của bạn.',
+  like: 'Like: Gửi ảnh like bài viết gốc.',
+  cmt: 'Bình luận: Gửi ảnh thấy bình luận của bạn trên bài viết gốc.',
+  share: 'Chia sẻ: Chụp ảnh bài viết được share trên trang các nhân của bạn.',
 };
 
 function uniqueActions(actions: ActionType[]): ActionType[] {

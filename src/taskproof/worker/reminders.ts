@@ -10,6 +10,7 @@
  * @all vs từng người: mention từng uid khi vừa một tin; @all khi không vừa.
  */
 
+import { ActionType } from '../actionParser';
 import { shouldAutoRemind } from '../records/lifecycle';
 import { CachedMember, stripMemberId } from './memberCache';
 import { ZcaMention } from './zcaAdapter';
@@ -19,6 +20,10 @@ export { shouldAutoRemind };
 export const ALL_MENTION_UID = '-1';
 
 export type ReminderKind = 'none' | 'mentions' | 'all' | 'generic';
+
+export interface MissingMember extends CachedMember {
+  missingActions?: ActionType[];
+}
 
 export interface ReminderPlan {
   kind: ReminderKind;
@@ -78,35 +83,97 @@ function mentionLabel(name: string): string {
   return `@${cleaned}`;
 }
 
-function buildMentionsMessage(missing: CachedMember[], shortCode: string, link?: string): {
+const ACTION_ORDER: readonly ActionType[] = ['like', 'cmt', 'share'];
+
+const REMINDER_ACTION_LABELS: Record<ActionType, string> = {
+  like: 'like',
+  cmt: 'bình luận',
+  share: 'chia sẻ',
+};
+
+function canonicalActions(actions?: ActionType[]): ActionType[] {
+  if (!actions || actions.length === 0) return [];
+  const set = new Set(actions);
+  return ACTION_ORDER.filter((action) => set.has(action));
+}
+
+export function formatReminderActions(actions?: ActionType[]): string {
+  const ordered = canonicalActions(actions);
+  if (ordered.length === 0) return 'nộp minh chứng';
+  return ordered.map((action) => REMINDER_ACTION_LABELS[action]).join(', ');
+}
+
+function buildMentionsMessage(
+  missing: MissingMember[],
+  shortCode: string,
+  link?: string,
+  requiredActions?: ActionType[]
+): {
   msg: string;
   mentions: ZcaMention[];
 } {
-  const mentions: ZcaMention[] = [];
-  const tokens: string[] = [];
-  let pos = 0;
+  const target = link ? link : shortCode;
+  const groups = new Map<string, { actions: ActionType[]; members: MissingMember[] }>();
+
   for (const member of missing) {
-    const token = mentionLabel(member.display_name);
-    if (tokens.length > 0) pos += 1; // space
-    mentions.push({ pos, len: token.length, uid: member.user_id });
-    tokens.push(token);
-    pos += token.length;
+    const actions = canonicalActions(
+      member.missingActions && member.missingActions.length > 0
+        ? member.missingActions
+        : requiredActions
+    );
+    const key = actions.join(',');
+    let group = groups.get(key);
+    if (!group) {
+      group = { actions, members: [] };
+      groups.set(key, group);
+    }
+    group.members.push(member);
   }
-  const suffix = link
-    ? `chưa nộp minh chứng cho bài viết ${link}`
-    : `chưa nộp minh chứng ${shortCode}.`;
-  const msg = `${tokens.join(' ')} ${suffix}`;
-  return { msg, mentions };
+
+  const sortedGroups = [...groups.entries()]
+    .sort(([keyA, a], [keyB, b]) => {
+      if (a.actions.length !== b.actions.length) return a.actions.length - b.actions.length;
+      return keyA.localeCompare(keyB);
+    })
+    .map(([, group]) => group);
+
+  const mentions: ZcaMention[] = [];
+  const lines: string[] = [];
+  let pos = 0;
+
+  for (const group of sortedGroups) {
+    if (lines.length > 0) pos += 1; // newline between lines
+    const tokens: string[] = [];
+    for (const member of group.members) {
+      const token = mentionLabel(member.display_name);
+      if (tokens.length > 0) pos += 1; // space between mentions
+      mentions.push({ pos, len: token.length, uid: member.user_id });
+      tokens.push(token);
+      pos += token.length;
+    }
+    const actionText = formatReminderActions(group.actions);
+    const suffix = `Các đồng chí này thực hiện ${actionText} bài viết ${target} nhé`;
+    const line = `${tokens.join(' ')} ${suffix}`;
+    pos += 1 + suffix.length; // space + suffix
+    lines.push(line);
+  }
+
+  return { msg: lines.join('\n'), mentions };
 }
 
-function buildAllMessage(missingCount: number, shortCode: string, link?: string): {
+function buildAllMessage(
+  missingCount: number,
+  shortCode: string,
+  link?: string,
+  requiredActions?: ActionType[]
+): {
   msg: string;
   mentions: ZcaMention[];
 } {
   const token = '@all';
-  const suffix = link
-    ? `Còn ${missingCount} người chưa nộp minh chứng cho bài viết ${link}`
-    : `Còn ${missingCount} người chưa nộp minh chứng ${shortCode}.`;
+  const actionText = formatReminderActions(requiredActions);
+  const target = link ? link : shortCode;
+  const suffix = `Còn ${missingCount} người — các đồng chí thực hiện ${actionText} bài viết ${target} nhé`;
   return {
     msg: `${token} ${suffix}`,
     mentions: [{ pos: 0, len: token.length, uid: ALL_MENTION_UID }],
@@ -114,14 +181,15 @@ function buildAllMessage(missingCount: number, shortCode: string, link?: string)
 }
 
 export function planReminder(opts: {
-  missing: CachedMember[];
+  missing: MissingMember[];
   shortCode: string;
   maxMentions: number;
   maxTextLen: number;
   cacheAvailable: boolean;
   link?: string;
+  requiredActions?: ActionType[];
 }): ReminderPlan {
-  const { missing, shortCode, maxMentions, maxTextLen, cacheAvailable, link } = opts;
+  const { missing, shortCode, maxMentions, maxTextLen, cacheAvailable, link, requiredActions } = opts;
 
   if (!cacheAvailable) {
     const taskRef = link ? `bài viết ${link}` : `task ${shortCode}`;
@@ -137,7 +205,7 @@ export function planReminder(opts: {
     return { kind: 'none', msg: '', mentions: [], missingCount: 0 };
   }
 
-  const perPerson = buildMentionsMessage(missing, shortCode, link);
+  const perPerson = buildMentionsMessage(missing, shortCode, link, requiredActions);
   const fits =
     missing.length <= maxMentions && perPerson.msg.length <= maxTextLen;
 
@@ -150,7 +218,7 @@ export function planReminder(opts: {
     };
   }
 
-  const all = buildAllMessage(missing.length, shortCode, link);
+  const all = buildAllMessage(missing.length, shortCode, link, requiredActions);
   return {
     kind: 'all',
     msg: all.msg,

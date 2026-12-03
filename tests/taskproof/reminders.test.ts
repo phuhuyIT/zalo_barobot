@@ -174,7 +174,43 @@ describe('task-proof reminders (Step 7)', () => {
         link: 'https://facebook.com/post/123',
       });
       expect(plan.kind).toBe('mentions');
-      expect(plan.msg).toContain('chưa nộp minh chứng cho bài viết https://facebook.com/post/123');
+      expect(plan.msg).toContain(
+        'Các đồng chí này thực hiện nộp minh chứng bài viết https://facebook.com/post/123 nhé'
+      );
+    });
+
+    it('groups mentions by each member missing actions with accurate offsets', () => {
+      const plan = planReminder({
+        missing: [
+          { user_id: 'u1', display_name: 'An', missingActions: ['like'] },
+          { user_id: 'u2', display_name: 'Bình', missingActions: ['like'] },
+          { user_id: 'u4', display_name: 'Dũng', missingActions: ['like', 'share'] },
+        ],
+        shortCode: 'ABC123',
+        maxMentions: 8,
+        maxTextLen: 1500,
+        cacheAvailable: true,
+        link: 'https://facebook.com/post/123',
+        requiredActions: ['like', 'share'],
+      });
+      expect(plan.kind).toBe('mentions');
+      expect(plan.missingCount).toBe(3);
+      expect(plan.msg).toBe(
+        [
+          '@An @Bình Các đồng chí này thực hiện like bài viết https://facebook.com/post/123 nhé',
+          '@Dũng Các đồng chí này thực hiện like, chia sẻ bài viết https://facebook.com/post/123 nhé',
+        ].join('\n')
+      );
+      expect(plan.mentions).toHaveLength(3);
+      const sliced = plan.mentions.map((m) => ({
+        uid: m.uid,
+        text: plan.msg.slice(m.pos, m.pos + m.len),
+      }));
+      expect(sliced).toEqual([
+        { uid: 'u1', text: '@An' },
+        { uid: 'u2', text: '@Bình' },
+        { uid: 'u4', text: '@Dũng' },
+      ]);
     });
 
     it('uses one @all (uid -1) when there are too many missing people', () => {
@@ -209,7 +245,9 @@ describe('task-proof reminders (Step 7)', () => {
         link: 'https://facebook.com/post/456',
       });
       expect(plan.kind).toBe('all');
-      expect(plan.msg).toContain('chưa nộp minh chứng cho bài viết https://facebook.com/post/456');
+      expect(plan.msg).toContain(
+        'Còn 9 người — các đồng chí thực hiện nộp minh chứng bài viết https://facebook.com/post/456 nhé'
+      );
     });
 
     it('uses @all when rendered text is over MAX_REMINDER_TEXT_LEN', () => {
@@ -704,6 +742,54 @@ describe('task-proof reminders (Step 7)', () => {
       expect(result).toMatchObject({ httpStatus: 200, reminded: true, missing_count: 2 });
       const uids = (sent[0].mentions || []).map((row) => row.uid).sort();
       expect(uids).toEqual(['u1', 'u3']);
+      db.close();
+    });
+
+    it('groups hybrid reminders by per-member remaining actions (partial vs unstarted)', async () => {
+      const db = openDb();
+      setTaskproofSetting('taskproof_engine', 'hybrid', db);
+      insertOpenTask(db);
+      db.prepare(`UPDATE tasks SET required_actions = '["like","share"]' WHERE id = 't1'`).run();
+      // u1, u2 only shared -> still missing like; u3 completed; u4 did nothing -> missing like, chia sẻ
+      db.prepare(
+        `INSERT INTO task_member_progress
+           (task_id, uid_from, display_name, has_liked, has_commented, has_shared, is_completed, updated_at)
+         VALUES
+           ('t1', 'u1', 'An', 0, 0, 1, 0, 1),
+           ('t1', 'u2', 'Bình', 0, 0, 1, 0, 1),
+           ('t1', 'u3', 'Chi', 1, 0, 1, 1, 1)`
+      ).run();
+      const sent: Array<{ msg: string; mentions?: Array<{ pos: number; len: number; uid: string }> }> = [];
+      const runtime = loggedInRuntime(
+        db,
+        mockPort({
+          getGroupInfo: async () =>
+            groupInfo({
+              memberIds: ['u1', 'u2', 'u3', 'u4'],
+            }),
+          sendGroupMessage: async (_threadId, content) => {
+            sent.push({ msg: content.msg, mentions: content.mentions });
+          },
+        })
+      );
+      const result = await runtime.remind('t1');
+      expect(result).toMatchObject({ httpStatus: 200, reminded: true, missing_count: 3 });
+      expect(sent).toHaveLength(1);
+      expect(sent[0].msg).toBe(
+        [
+          '@Name-u1 @Name-u2 Các đồng chí này thực hiện like bài viết https://x nhé',
+          '@Name-u4 Các đồng chí này thực hiện like, chia sẻ bài viết https://x nhé',
+        ].join('\n')
+      );
+      const sliced = (sent[0].mentions || []).map((m) => ({
+        uid: m.uid,
+        text: sent[0].msg.slice(m.pos, m.pos + m.len),
+      }));
+      expect(sliced).toEqual([
+        { uid: 'u1', text: '@Name-u1' },
+        { uid: 'u2', text: '@Name-u2' },
+        { uid: 'u4', text: '@Name-u4' },
+      ]);
       db.close();
     });
   });

@@ -14,6 +14,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
+import { parseActionsJson } from '../actionParser';
 import { getProofDir, getPublicBaseUrl, getQrTmpDir, getSessionFilePath, QR_URL_TTL_MS } from '../env';
 import { signedQueryString } from '../http/internalAuth';
 import {
@@ -43,6 +44,7 @@ import {
 import {
   collectExcludeUids,
   computeMissing,
+  MissingMember,
   planReminder,
   ReminderKind,
 } from './reminders';
@@ -1031,10 +1033,17 @@ export class WorkerRuntime {
 
     const task = db
       .prepare(
-        `SELECT id, short_code, zca_group_id, status, link FROM tasks WHERE id = ?`
+        `SELECT id, short_code, zca_group_id, status, link, required_actions FROM tasks WHERE id = ?`
       )
       .get(taskId) as
-      | { id: string; short_code: string; zca_group_id: string | null; status: string; link: string }
+      | {
+          id: string;
+          short_code: string;
+          zca_group_id: string | null;
+          status: string;
+          link: string;
+          required_actions: string;
+        }
       | undefined;
 
     if (!task) {
@@ -1105,18 +1114,52 @@ export class WorkerRuntime {
       extra: [...getTaskproofSetting('remind_exclude_uids', db), ...seenBots],
     });
     const cacheAvailable = members.some((member) => member.user_id && !exclude.has(member.user_id));
+    const requiredActions = parseActionsJson(task.required_actions) ?? ['like'];
     const hybrid = getTaskproofSetting('taskproof_engine', db) === 'hybrid';
-    const submitted = (
-      db
+    let missing: MissingMember[];
+    if (hybrid) {
+      const progressRows = db
         .prepare(
-          hybrid
-            ? `SELECT uid_from FROM task_member_progress WHERE task_id = ? AND is_completed = 1`
-            : `SELECT uid_from FROM submissions WHERE task_id = ?`
+          `SELECT uid_from, has_liked, has_commented, has_shared, is_completed
+           FROM task_member_progress
+           WHERE task_id = ?`
         )
-        .all(task.id) as Array<{ uid_from: string }>
-    ).map((row) => row.uid_from);
+        .all(task.id) as Array<{
+        uid_from: string;
+        has_liked: number;
+        has_commented: number;
+        has_shared: number;
+        is_completed: number;
+      }>;
+      const submitted = progressRows.filter((row) => row.is_completed === 1).map((row) => row.uid_from);
+      const progressByUid = new Map<string, (typeof progressRows)[number]>();
+      for (const row of progressRows) {
+        progressByUid.set(row.uid_from, row);
+        const stripped = stripMemberId(row.uid_from);
+        if (stripped && !progressByUid.has(stripped)) progressByUid.set(stripped, row);
+      }
+      missing = computeMissing(members, submitted, exclude).map((member) => {
+        const prog =
+          progressByUid.get(member.user_id) ?? progressByUid.get(stripMemberId(member.user_id));
+        const remaining = requiredActions.filter((action) => {
+          if (action === 'like') return !(prog?.has_liked === 1);
+          if (action === 'cmt') return !(prog?.has_commented === 1);
+          return !(prog?.has_shared === 1);
+        });
+        return {
+          ...member,
+          missingActions: remaining.length > 0 ? remaining : requiredActions,
+        };
+      });
+    } else {
+      const submitted = (
+        db
+          .prepare(`SELECT uid_from FROM submissions WHERE task_id = ?`)
+          .all(task.id) as Array<{ uid_from: string }>
+      ).map((row) => row.uid_from);
+      missing = computeMissing(members, submitted, exclude);
+    }
 
-    const missing = computeMissing(members, submitted, exclude);
     const plan = planReminder({
       missing,
       shortCode: task.short_code,
@@ -1124,6 +1167,7 @@ export class WorkerRuntime {
       maxTextLen: getTaskproofSetting('max_reminder_text_len', db),
       cacheAvailable,
       link: task.link,
+      requiredActions,
     });
 
     if (plan.kind === 'none') {

@@ -301,6 +301,7 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
     let current = sample;
     const queue: ProofAnalysis[] = [
       analysis({ has_liked: true }),
+      analysis({ has_liked: true }),
       analysis({ has_liked: true, has_commented: true }),
     ];
     const deps = {
@@ -329,18 +330,28 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
       .get(created.id) as { has_liked: number; has_commented: number; is_completed: number };
     expect(progress).toEqual({ has_liked: 1, has_commented: 0, is_completed: 0 });
 
+    // Same user resending identical image is silently skipped (saves Gemini tokens)
     current = copy;
-    const copied = await ingestProofImage(
+    const sameUserResend = await ingestProofImage(
       db,
-      { threadId: 'zgr-1', msgId: 'm-copy', uidFrom: 'u2', displayName: 'Binh', href: 'https://cdn.example/copy.png' },
+      { threadId: 'zgr-1', msgId: 'm-resend', uidFrom: 'u1', displayName: 'An', href: 'https://cdn.example/resend.png' },
       deps
     );
-    expect(copied).toMatchObject({ outcome: 'discarded', reason: 'duplicate_image' });
-    expect(mentions[0]).toContain('trùng');
-    const claimedCopy = db
-      .prepare(`SELECT 1 AS ok FROM processed_messages WHERE msg_id = 'm-copy'`)
+    expect(sameUserResend).toEqual({ outcome: 'skipped', reason: 'already_submitted' });
+    const claimedResend = db
+      .prepare(`SELECT 1 AS ok FROM processed_messages WHERE msg_id = 'm-resend'`)
       .get() as { ok: number } | undefined;
-    expect(claimedCopy?.ok).toBe(1);
+    expect(claimedResend?.ok).toBe(1);
+    expect(mentions).toHaveLength(0);
+
+    // Different member sending visually identical image is NOT blocked as duplicate_image
+    const otherUserSameBytes = await ingestProofImage(
+      db,
+      { threadId: 'zgr-1', msgId: 'm-other', uidFrom: 'u2', displayName: 'Binh', href: 'https://cdn.example/copy.png' },
+      deps
+    );
+    expect(otherUserSameBytes.outcome).toBe('recorded');
+    expect(mentions.some((text) => text.includes('trùng'))).toBe(false);
 
     current = own;
     const second = await ingestProofImage(
@@ -352,7 +363,9 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
     const done = db.prepare(`SELECT status FROM tasks WHERE id = ?`).get(created.id) as { status: string };
     expect(done.status).toBe('completed');
     const proofs = db
-      .prepare(`SELECT COUNT(*) AS n FROM submissions WHERE task_id = ? AND proof_origin = 'group'`)
+      .prepare(
+        `SELECT COUNT(*) AS n FROM submissions WHERE task_id = ? AND uid_from = 'u1' AND proof_origin = 'group'`
+      )
       .get(created.id) as { n: number };
     expect(proofs.n).toBe(2);
 
@@ -441,8 +454,8 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
       hasShared: true,
     });
     expect(reply).toContain('Đã ghi nhận Chia sẻ (Share).');
-    expect(reply).toContain('Like/Cảm xúc: một ảnh bài gốc');
-    expect(reply).not.toContain('Chia sẻ: một ảnh riêng');
+    expect(reply).toContain('Like: Gửi ảnh like bài viết gốc.');
+    expect(reply).not.toContain('Chia sẻ: Chụp ảnh');
   });
 
   it('does not keep a photo that adds none of the required actions, and ignores blank rows for the cap', async () => {
@@ -496,8 +509,8 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
     );
     expect(result).toMatchObject({ outcome: 'discarded', reason: 'no_new_action' });
     expect(mentions[0]).toContain('Ảnh đã gửi chưa thể hiện việc cần làm.');
-    expect(mentions[0]).toContain('Like/Cảm xúc');
-    expect(mentions[0]).toContain('Chia sẻ');
+    expect(mentions[0]).toContain('Like:');
+    expect(mentions[0]).toContain('Chia sẻ:');
     expect(mentions[0]).toContain('không bổ sung');
     const stored = db
       .prepare(`SELECT COUNT(*) AS n FROM submissions WHERE task_id = ? AND id != 'blank-1'`)

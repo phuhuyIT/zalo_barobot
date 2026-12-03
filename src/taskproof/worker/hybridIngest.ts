@@ -143,26 +143,26 @@ function usefulProofCount(
   return Number(row?.n || 0);
 }
 
-function findDuplicateHash(
+function hasSameUserDuplicateHash(
   db: Database.Database,
   taskIds: string[],
+  uidFrom: string,
+  cleanUid: string,
   hashHex: string
-): { uid_from: string; display_name: string } | null {
-  if (taskIds.length === 0) return null;
+): boolean {
+  if (taskIds.length === 0) return false;
   const placeholders = taskIds.map(() => '?').join(',');
   const rows = db
     .prepare(
-      `SELECT uid_from, display_name, phash
+      `SELECT phash
        FROM submissions
-       WHERE task_id IN (${placeholders}) AND phash IS NOT NULL AND proof_origin = 'group'`
+       WHERE task_id IN (${placeholders})
+         AND (uid_from = ? OR uid_from = ?)
+         AND phash IS NOT NULL
+         AND proof_origin = 'group'`
     )
-    .all(...taskIds) as Array<{ uid_from: string; display_name: string; phash: string }>;
-  for (const row of rows) {
-    if (hammingDistance(hashHex, row.phash) <= 5) {
-      return { uid_from: row.uid_from, display_name: row.display_name };
-    }
-  }
-  return null;
+    .all(...taskIds, uidFrom, cleanUid) as Array<{ phash: string }>;
+  return rows.some((row) => hammingDistance(hashHex, row.phash) <= 5);
 }
 
 function referenceCaption(task: HybridTaskRow): string {
@@ -251,20 +251,9 @@ export async function ingestHybridProof(
   }
 
   const taskIds = candidates.map((row) => row.id);
-  const dup = findDuplicateHash(db, taskIds, hashHex);
-  if (dup) {
+  if (hasSameUserDuplicateHash(db, taskIds, uidFrom, cleanUid, hashHex)) {
     claimProcessedMessage(db, zcaGroupId, msgId, now());
-    if (dup.uid_from === uidFrom || stripMemberId(dup.uid_from) === cleanUid) {
-      return { outcome: 'skipped', reason: 'already_submitted' };
-    }
-    await mention(
-      deps,
-      zcaGroupId,
-      uidFrom,
-      image.displayName || uidFrom,
-      `Ảnh này trùng với ảnh đã nộp trước đó của ${dup.display_name}. Vui lòng tự chụp màn hình bài làm của mình.`
-    );
-    return { outcome: 'discarded', reason: 'duplicate_image' };
+    return { outcome: 'skipped', reason: 'already_submitted' };
   }
 
   let proofJpeg: Buffer;
@@ -362,17 +351,9 @@ export async function ingestHybridProof(
       now: now(),
     });
 
-    if (saved.status === 'duplicate') {
+    if (saved.status === 'duplicate_same_user') {
       claimProcessedMessage(db, zcaGroupId, msgId, now());
-      if (saved.sameUser) return { outcome: 'skipped', reason: 'already_submitted' };
-      await mention(
-        deps,
-        zcaGroupId,
-        uidFrom,
-        image.displayName || uidFrom,
-        `Ảnh này trùng với ảnh đã nộp trước đó của ${saved.displayName}. Vui lòng tự chụp màn hình bài làm của mình.`
-      );
-      return { outcome: 'discarded', reason: 'duplicate_image' };
+      return { outcome: 'skipped', reason: 'already_submitted' };
     }
     if (saved.status === 'proof_cap') {
       claimProcessedMessage(db, zcaGroupId, msgId, now());
@@ -464,7 +445,7 @@ export function releaseIdleHybridState(db: Database.Database): void {
 }
 
 type RecordPassOutcome =
-  | { status: 'duplicate'; sameUser: boolean; displayName: string }
+  | { status: 'duplicate_same_user' }
   | { status: 'proof_cap' }
   | { status: 'no_new_action' }
   | { status: 'recorded'; isCompleted: number; totalCompleted: number };
@@ -489,14 +470,9 @@ function recordPassAtomic(
   const needCmt = input.required.includes('cmt') ? 1 : 0;
   const needShare = input.required.includes('share') ? 1 : 0;
   return db.transaction((): RecordPassOutcome => {
-    // Re-check bên trong transaction để chặn race giữa 2 luồng Gemini song song.
-    const dup = findDuplicateHash(db, [input.task.id], input.hashHex);
-    if (dup) {
-      return {
-        status: 'duplicate',
-        sameUser: dup.uid_from === input.uidFrom || stripMemberId(dup.uid_from) === input.cleanUid,
-        displayName: dup.display_name,
-      };
+    // Re-check bên trong transaction để chặn race giữa 2 luồng Gemini song song của cùng người.
+    if (hasSameUserDuplicateHash(db, [input.task.id], input.uidFrom, input.cleanUid, input.hashHex)) {
+      return { status: 'duplicate_same_user' };
     }
     if (usefulProofCount(db, input.task.id, input.uidFrom, input.cleanUid, input.required) >= GROUP_PROOF_CAP) {
       return { status: 'proof_cap' };
