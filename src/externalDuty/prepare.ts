@@ -67,9 +67,9 @@ export function prepareDutyFromRows(input: {
   partnerChatId: string;
   isOvernight: boolean;
 }): PreparedDuty {
-  let columns: ShiftColumn[] = [];
+  let columns: ShiftColumn[];
   let unit: string | undefined;
-  let found = false;
+  let found: boolean;
   try {
     const read = readShiftColumns(input.rows, input.headerStyle, input.lookupDate);
     columns = read.columns;
@@ -180,8 +180,4 @@ export function loadReports(
   database?: Database.Database
 ): ExternalDutyReport[] {
   return listExternalDutyReports(date, squad, database);
-}
-
-export function previousAssignee(column: ShiftColumn): string {
-  return column.empty ? '(trống)' : column.raw;
 }

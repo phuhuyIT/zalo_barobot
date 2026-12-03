@@ -48,25 +48,39 @@ export function parseConfirmWord(text: string): 'yes' | 'no' | null {
   return null;
 }
 
+function buildAliasPattern(config: ExternalDutyConfig): string {
+  return [config.aliasMain, config.aliasCuli]
+    .map((alias) => alias.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .filter(Boolean)
+    .join('|');
+}
+
+/** Kiểm tra nhanh xem tin nhắn có dòng lệnh xếp ca không trước khi tải quân số từ SQLite. */
+export function looksLikeDoiCommand(text: string, config: ExternalDutyConfig): boolean {
+  const aliasPattern = buildAliasPattern(config);
+  if (!aliasPattern) return false;
+  const lineRe = new RegExp(`^(?:\\/)?(?:${aliasPattern})\\s+ca\\s*\\d+`, 'i');
+  return text.split(/\n+/).some((rawLine) => lineRe.test(rawLine.trim()));
+}
+
 export function parseDoiMessage(
   text: string,
   config: ExternalDutyConfig,
   roster: PatrolMember[] = []
 ): ParseDoiSuccess | ParseDoiFailure {
-  const aliasPattern = [config.aliasMain, config.aliasCuli]
-    .map((alias) => alias.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-    .filter(Boolean)
-    .join('|');
+  const aliasPattern = buildAliasPattern(config);
   if (!aliasPattern) return { ok: false, notCommand: true, error: 'Chưa cấu hình alias' };
 
+  const lineRe = new RegExp(
+    `^(?:\\/)?(${aliasPattern})\\s+ca\\s*(\\d+)(?:\\s*[-./]\\s*(\\d+))?\\b\\s*(.*)$`,
+    'i'
+  );
   const lines: DoiLine[] = [];
   let sawAlias = false;
   for (const rawLine of text.split(/\n+/)) {
     const line = rawLine.trim();
     if (!line) continue;
-    const match = line.match(
-      new RegExp(`^(?:\\/)?(${aliasPattern})\\s+ca\\s*(\\d+)(?:\\s*[-./]\\s*(\\d+))?\\b\\s*(.*)$`, 'i')
-    );
+    const match = line.match(lineRe);
     if (!match) continue;
     sawAlias = true;
     const squad = squadForAlias(match[1], config);

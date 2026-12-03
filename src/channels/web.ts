@@ -16,6 +16,7 @@ import {
 import {
   getRecentSendHistory,
   saveRuntimeConfigOverride,
+  getAllRuntimeConfigOverrides,
   getLastMessageInfo,
   getDatabase,
   getAllRecipients,
@@ -80,12 +81,13 @@ webRouter.get('/api/schedules', async (req: Request, res: Response) => {
     const config = getConfig();
     const db = getDatabase();
 
-    // Tối ưu hóa N+1: Lấy trước toàn bộ danh sách recipients vào bộ nhớ
+    // Tối ưu hóa N+1: Lấy trước toàn bộ danh sách recipients & runtime overrides vào bộ nhớ
+    const overrides = getAllRuntimeConfigOverrides(db);
     const allRecipientsList = getAllRecipients(db);
     const recipientMap = new Map(allRecipientsList.map((r) => [r.key, r]));
 
     const schedulesStatus = config.schedules.map((s) => {
-      const effective = getEffectiveScheduleConfig(s.key);
+      const effective = getEffectiveScheduleConfig(s.key, overrides);
 
       // Lấy thông tin gửi gần nhất cho từng recipient
       const recipientsInfo = effective.effectiveRecipients.map((rKey) => {
@@ -169,9 +171,12 @@ webRouter.post('/api/schedules/:key/send', async (req: Request, res: Response) =
 webRouter.get('/api/config', (req: Request, res: Response) => {
   try {
     const config = getConfig();
+    const db = getDatabase();
+    const overrides = getAllRuntimeConfigOverrides(db);
     const squads = Object.entries(config.squads).map(([key, sq]) => {
       const effective = getEffectiveScheduleConfig(
-        config.schedules.find((s) => s.squad === key)?.key || ''
+        config.schedules.find((s) => s.squad === key)?.key || '',
+        overrides
       );
       return {
         key,
@@ -186,9 +191,9 @@ webRouter.get('/api/config', (req: Request, res: Response) => {
       };
     });
 
-    const recipients = getAllRecipients();
+    const recipients = getAllRecipients(db);
     const schedules = config.schedules.map((s) => {
-      const effective = getEffectiveScheduleConfig(s.key);
+      const effective = getEffectiveScheduleConfig(s.key, overrides);
       const defaultTab = s.sheet_tab || (s.squad && config.squads[s.squad]?.sheet_tab_gate_duty) || '';
       return {
         key: s.key,
@@ -282,25 +287,24 @@ webRouter.post('/api/config', (req: Request, res: Response) => {
 webRouter.get('/api/recipients', (req: Request, res: Response) => {
   try {
     const config = getConfig();
-    const recipients = getAllRecipients();
+    const db = getDatabase();
+    const overrides = getAllRuntimeConfigOverrides(db);
+    const recipients = getAllRecipients(db);
 
-    // Tính xem từng recipient đang được gán cho các schedule nào
-    const data = recipients.map((r) => {
-      const assignedSchedules = config.schedules
-        .filter((s) => {
-          const effective = getEffectiveScheduleConfig(s.key);
-          return effective.effectiveRecipients.includes(r.key);
-        })
-        .map((s) => ({
-          key: s.key,
-          label: s.label,
-        }));
+    const schedulesByRecipient = new Map<string, Array<{ key: string; label: string }>>();
+    for (const s of config.schedules) {
+      const effective = getEffectiveScheduleConfig(s.key, overrides);
+      for (const rKey of effective.effectiveRecipients) {
+        const list = schedulesByRecipient.get(rKey) ?? [];
+        list.push({ key: s.key, label: s.label });
+        schedulesByRecipient.set(rKey, list);
+      }
+    }
 
-      return {
-        ...r,
-        assignedSchedules,
-      };
-    });
+    const data = recipients.map((r) => ({
+      ...r,
+      assignedSchedules: schedulesByRecipient.get(r.key) ?? [],
+    }));
 
     res.json({ success: true, recipients: data });
   } catch (error: unknown) {

@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3';
-import { ZaloClient } from '../core/zaloClient';
+import { getSharedZaloClient, ZaloClient } from '../core/zaloClient';
 import { getEffectiveScheduleConfig } from '../core';
 import { fetchDutySchedule, getVietnamTimeParts } from '../sheets';
 import {
@@ -11,6 +11,7 @@ import {
   getPatrolSummaryStatus,
   savePatrolSummaryStatus,
   getPatrolReporterStatus,
+  listPatrolReporterStatuses,
   savePatrolReporterSubmission,
 } from './repository';
 import { parsePatrolCommand } from './parser';
@@ -71,7 +72,7 @@ export function getPlatoonLeaderChatId(database?: Database.Database): string {
     if (recipient && recipient.chat_id && recipient.chat_id.trim()) {
       return recipient.chat_id.trim();
     }
-  } catch (_) {}
+  } catch {}
 
   // 2. Dự phòng từ biến môi trường PLATOON_LEADER_CHAT_ID
   const envId = (process.env.PLATOON_LEADER_CHAT_ID || '').trim();
@@ -83,7 +84,7 @@ export function getPlatoonLeaderChatId(database?: Database.Database): string {
     if (fromConfig && fromConfig !== 'platoon_leader') {
       return fromConfig.trim();
     }
-  } catch (_) {}
+  } catch {}
 
   return '';
 }
@@ -205,7 +206,6 @@ export async function buildPatrolOverviewMessage(
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
       console.error('[Patrol] Không đọc được cột Đi tuần cho Tổng quan:', message);
-      tasks = [];
       lines.push('', 'Tiểu đội 2:', 'Không đọc được cột Đi tuần trên sheet.');
       return lines.join('\n');
     }
@@ -658,6 +658,7 @@ export function resolveSiteForCommand(
   matchedSite: PatrolSiteConfig | null;
   isAuthorizedSender: boolean;
   isAuthorizedChat: boolean;
+  enabledSites: PatrolSiteConfig[];
 } {
   const configs = getPatrolSiteConfigs(database).filter((s) => s.enabled);
 
@@ -702,6 +703,7 @@ export function resolveSiteForCommand(
       matchedSite: null,
       isAuthorizedSender: false,
       isAuthorizedChat: false,
+      enabledSites: configs,
     };
   }
 
@@ -721,6 +723,7 @@ export function resolveSiteForCommand(
     matchedSite,
     isAuthorizedSender: true,
     isAuthorizedChat,
+    enabledSites: configs,
   };
 }
 
@@ -749,11 +752,11 @@ export async function handlePatrolCommand(
 
   console.log(`[Patrol] Nhận lệnh "${text}" từ sender_id: ${senderId} trong chat_id: ${chatId}`);
 
-  const zalo = options?.zaloClient || new ZaloClient();
+  const zalo = options?.zaloClient || getSharedZaloClient();
   const platoonLeaderId = getPlatoonLeaderChatId(options?.database);
 
   // 2. Xác định Site và kiểm tra quyền gửi lệnh
-  const { matchedSite, isAuthorizedSender, isAuthorizedChat } = resolveSiteForCommand(
+  const { matchedSite, isAuthorizedSender, isAuthorizedChat, enabledSites } = resolveSiteForCommand(
     senderId,
     chatId,
     options?.database
@@ -859,9 +862,13 @@ export async function handlePatrolCommand(
       options?.database
     );
 
-    const reporterRows = reporterIds.map((id) =>
-      getPatrolReporterStatus(todayDmy, matchedSite.siteKey, id, options?.database)
+    const reporterStatusMap = new Map(
+      listPatrolReporterStatuses(todayDmy, options?.database, matchedSite.siteKey).map((row) => [
+        row.reporterUserId,
+        row,
+      ])
     );
+    const reporterRows = reporterIds.map((id) => reporterStatusMap.get(id) ?? null);
     const pendingIds = reporterIds.filter((_, idx) => !reporterRows[idx]?.submitted);
 
     if (pendingIds.length > 0) {
@@ -925,8 +932,8 @@ export async function handlePatrolCommand(
     reportIsMultiShift = combined.isMultiShift;
     reportMembers = combined.members;
     reportShifts = combined.shifts;
-    storedRawMessage = reporterIds
-      .map((id) => getPatrolReporterStatus(todayDmy, matchedSite.siteKey, id, options?.database)?.rawMessage || '')
+    storedRawMessage = reporterRows
+      .map((row) => row?.rawMessage || '')
       .filter(Boolean)
       .join('\n---\n');
   }
@@ -988,7 +995,7 @@ export async function handlePatrolCommand(
   );
 
   // 9. Kiểm tra điều kiện tổng hợp & gửi (Mục 5: Đợi cả 2 site cùng nộp)
-  const allConfiguredSites = getPatrolSiteConfigs(options?.database).filter((s) => s.enabled);
+  const allConfiguredSites = enabledSites;
   const allDailyStatuses = getAllPatrolDailyStatusForDate(todayDmy, options?.database);
 
   const allSubmitted =

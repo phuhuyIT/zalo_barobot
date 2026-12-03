@@ -4,33 +4,25 @@
 
 import Database from 'better-sqlite3';
 import { getRecipientChatId } from '../config';
-import { ZaloClient } from '../core/zaloClient';
-import { getVietnamTimeParts } from '../sheets/dateUtils';
+import { getSharedZaloClient, ZaloClient } from '../core/zaloClient';
+import { getVietnamTimeParts, reminderSlotForNow } from '../sheets/dateUtils';
 import { hasSentToday, saveLastMessage } from '../store';
 import { buildPartnerNotice } from './service';
 import { getExternalDutyConfig, getReminderMark, isExternalDutyEnabled, saveReminderMark } from './repository';
 import { dutyDateForSquad } from './prepare';
 import { ExternalSquad } from './types';
 
-const REMINDER_GRACE_MINUTES = 4;
+export { reminderSlotForNow } from '../sheets/dateUtils';
+
 const LIVE_ALERT_GAP_MS = 30_000;
 let lastLiveAlertAt = 0;
 
-function minutesOfDay(timeHM: string): number {
-  const [h, m] = timeHM.split(':').map(Number);
-  return (Number(h) || 0) * 60 + (Number(m) || 0);
-}
-
-export function reminderSlotForNow(reminderTimes: string[], currentTime: string): string | null {
-  const slots = reminderTimes.filter((time) => /^\d{2}:\d{2}$/.test(time));
-  if (slots.includes(currentTime)) return currentTime;
-  const now = minutesOfDay(currentTime);
-  let chosen: string | null = null;
-  for (const slot of [...slots].sort((a, b) => minutesOfDay(a) - minutesOfDay(b))) {
-    const delta = now - minutesOfDay(slot);
-    if (delta > 0 && delta <= REMINDER_GRACE_MINUTES) chosen = slot;
-  }
-  return chosen;
+function canRemindSlot(
+  mark: { reminderCount: number; lastReminderSlot: string | null },
+  slotTime: string,
+  maxReminders: number
+): boolean {
+  return mark.reminderCount < maxReminders && mark.lastReminderSlot !== slotTime;
 }
 
 export interface ExternalReminderResult {
@@ -57,6 +49,19 @@ export async function runExternalDutyReminders(
   const slotTime = reminderSlotForNow(config.reminderTimes, currentTime);
   if (!slotTime) return { triggered: false, reason: 'not_time' };
 
+  const gateDate = dutyDateForSquad('main', now);
+  const culiDate = dutyDateForSquad('culi', now);
+  const marksBySlot = {
+    gate: getReminderMark(gateDate, 'gate', options?.database),
+    culi: getReminderMark(culiDate, 'culi', options?.database),
+  };
+  if (
+    !canRemindSlot(marksBySlot.gate, slotTime, config.maxReminders) &&
+    !canRemindSlot(marksBySlot.culi, slotTime, config.maxReminders)
+  ) {
+    return { triggered: false, slotTime, reason: 'already_reminded' };
+  }
+
   const notice = await buildPartnerNotice(now, {
     database: options?.database,
     rowsBySquad: options?.rowsBySquad,
@@ -69,19 +74,15 @@ export async function runExternalDutyReminders(
   if (notice.gateMissing) slots.push('gate');
   if (notice.culiMissing) slots.push('culi');
 
-  const pending = slots.filter((slot) => {
-    const date = slot === 'gate' ? notice.gateDate : notice.culiDate;
-    const mark = getReminderMark(date, slot, options?.database);
-    if (mark.reminderCount >= config.maxReminders) return false;
-    if (mark.lastReminderSlot === slotTime) return false;
-    return true;
-  });
+  const pending = slots.filter((slot) =>
+    canRemindSlot(marksBySlot[slot], slotTime, config.maxReminders)
+  );
   if (pending.length === 0) return { triggered: false, slotTime, reason: 'already_reminded' };
 
   const leaderId = config.partnerLeaderUserId;
   if (!leaderId) return { triggered: false, slotTime, reason: 'no_leader' };
 
-  const zalo = options?.zaloClient || new ZaloClient();
+  const zalo = options?.zaloClient || getSharedZaloClient();
   try {
     await zalo.sendMessage(leaderId, notice.text, { textStyles: notice.styles });
   } catch (err: unknown) {
@@ -91,8 +92,8 @@ export async function runExternalDutyReminders(
   }
 
   for (const slot of pending) {
-    const date = slot === 'gate' ? dutyDateForSquad('main', now) : dutyDateForSquad('culi', now);
-    const mark = getReminderMark(date, slot, options?.database);
+    const date = slot === 'gate' ? gateDate : culiDate;
+    const mark = marksBySlot[slot];
     saveReminderMark(
       {
         date,
@@ -140,7 +141,7 @@ export async function sendPartnerAlertNow(options?: {
     database: options?.database,
     rowsBySquad: options?.rowsBySquad,
   });
-  const zalo = options?.zaloClient || new ZaloClient();
+  const zalo = options?.zaloClient || getSharedZaloClient();
   try {
     await zalo.sendMessage(leaderId, notice.text, { textStyles: notice.styles });
   } catch (err: unknown) {

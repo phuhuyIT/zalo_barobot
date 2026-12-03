@@ -18,7 +18,7 @@ import {
   appendSendHistory,
   getRuntimeConfigOverride,
 } from '../store';
-import { ScheduleConfig, SquadConfig } from '../types';
+import { RuntimeConfigOverride, ScheduleConfig, SquadConfig } from '../types';
 import { readSheetTab } from '../sheets/sheetsClient';
 import { isExternalDutyEnabled, resolvePartnerChatId } from '../externalDuty/repository';
 import { loadReports, prepareDutyFromRows } from '../externalDuty/prepare';
@@ -61,7 +61,10 @@ export interface SendScheduleOptions {
 /**
  * Lấy thông tin cấu hình thực tế (đã áp dụng runtime overrides từ F9 & F12).
  */
-export function getEffectiveScheduleConfig(scheduleKey: string): {
+export function getEffectiveScheduleConfig(
+  scheduleKey: string,
+  preloadedOverrides?: Record<string, RuntimeConfigOverride>
+): {
   schedule: ScheduleConfig;
   squad?: SquadConfig;
   effectiveTabName: string;
@@ -79,8 +82,14 @@ export function getEffectiveScheduleConfig(scheduleKey: string): {
   const squad = getSquadConfig(schedule.squad, config);
 
   // Lấy runtime override cho squad hoặc schedule
-  const squadOverride = schedule.squad ? getRuntimeConfigOverride(schedule.squad) : null;
-  const scheduleOverride = getRuntimeConfigOverride(schedule.key);
+  const squadOverride = schedule.squad
+    ? preloadedOverrides
+      ? preloadedOverrides[schedule.squad] || null
+      : getRuntimeConfigOverride(schedule.squad)
+    : null;
+  const scheduleOverride = preloadedOverrides
+    ? preloadedOverrides[schedule.key] || null
+    : getRuntimeConfigOverride(schedule.key);
 
   // Thứ tự ưu tiên Tên Tab Google Sheet:
   // 1. Runtime override của chính schedule (nếu có)
@@ -131,6 +140,35 @@ export function getEffectiveScheduleConfig(scheduleKey: string): {
   };
 }
 
+function resolveScheduleLookupDate(
+  squad: SquadConfig | undefined,
+  schedule: ScheduleConfig,
+  effectiveSendNextDay: boolean,
+  targetDate?: string,
+  now: Date = new Date()
+): string {
+  const isOvernight = Boolean(squad?.overnight);
+  const cutoverTime = squad?.cutover_time || '05:30';
+  const nextDayCutover = squad?.next_day_cutover_time || schedule.next_day_cutover_time || '20:00';
+
+  if (targetDate === 'today') {
+    return getVietnamTimeParts(now).dateDMY;
+  }
+  if (targetDate === 'tomorrow') {
+    const today = getVietnamTimeParts(now).dateDMY;
+    const parsed = parseDMYToDate(today);
+    if (parsed) {
+      parsed.setDate(parsed.getDate() + 1);
+      return formatDateDMY(parsed);
+    }
+    return today;
+  }
+  if (targetDate) {
+    return targetDate;
+  }
+  return resolveLookupDate(now, isOvernight, cutoverTime, effectiveSendNextDay, nextDayCutover);
+}
+
 /**
  * Xây dựng nội dung tin nhắn cho schedule (dùng chung cho cả gửi thật và Preview F10).
  * Đảm bảo Preview giống 100% nội dung gửi thực tế.
@@ -152,29 +190,7 @@ export async function buildScheduleMessage(
   }
 
   // 1. Xác định ngày cần lấy dữ liệu (lookup_date)
-  const now = new Date();
-  const isOvernight = Boolean(squad?.overnight);
-  const cutoverTime = squad?.cutover_time || '05:30';
-
-  const nextDayCutover = squad?.next_day_cutover_time || schedule.next_day_cutover_time || '20:00';
-
-  let lookupDate: string;
-  if (targetDate === 'today') {
-    lookupDate = getVietnamTimeParts(now).dateDMY;
-  } else if (targetDate === 'tomorrow') {
-    const today = getVietnamTimeParts(now).dateDMY;
-    const parsed = parseDMYToDate(today);
-    if (parsed) {
-      parsed.setDate(parsed.getDate() + 1);
-      lookupDate = formatDateDMY(parsed);
-    } else {
-      lookupDate = today;
-    }
-  } else if (targetDate) {
-    lookupDate = targetDate;
-  } else {
-    lookupDate = resolveLookupDate(now, isOvernight, cutoverTime, effectiveSendNextDay, nextDayCutover);
-  }
+  const lookupDate = resolveScheduleLookupDate(squad, schedule, effectiveSendNextDay, targetDate);
 
   // 2. Đọc dữ liệu từ Sheet tùy theo loại schedule
   let text: string;
@@ -248,8 +264,46 @@ export async function sendSchedule(
   scheduleKey: string,
   options: SendScheduleOptions = {}
 ): Promise<SendScheduleResult> {
-  const { schedule, effectiveRecipients } = getEffectiveScheduleConfig(scheduleKey);
+  const { schedule, squad, effectiveSendNextDay, effectiveRecipients } =
+    getEffectiveScheduleConfig(scheduleKey);
   const zalo = options.zaloClient || new ZaloClient();
+  const recipientKeys = options.recipientKey ? [options.recipientKey] : [...effectiveRecipients];
+
+  // Kiểm tra idempotency trước khi gọi Google Sheets API (F1/catchup window).
+  if (options.isAutomated && recipientKeys.length > 0) {
+    const preLookupDate = resolveScheduleLookupDate(
+      squad,
+      schedule,
+      effectiveSendNextDay,
+      options.targetDate
+    );
+    const resolvedChats = recipientKeys.map((rKey) => ({
+      recipientKey: rKey,
+      chatId: getRecipientChatId(rKey),
+    }));
+    const allAlreadySent = resolvedChats.every(
+      (item) => item.chatId && hasSentToday(scheduleKey, item.chatId, preLookupDate)
+    );
+    if (allAlreadySent) {
+      for (const item of resolvedChats) {
+        console.log(
+          `[sendSchedule] Bỏ qua ${scheduleKey} tới ${item.chatId} vì đã gửi hôm nay (${preLookupDate})`
+        );
+      }
+      return {
+        scheduleKey,
+        label: schedule.label,
+        lookupDate: preLookupDate,
+        results: resolvedChats.map((item) => ({
+          recipientKey: item.recipientKey,
+          chatId: item.chatId,
+          success: true,
+          skippedDueToIdempotency: true,
+          oldMessageDeleted: false,
+        })),
+      };
+    }
+  }
 
   // 1. Xây dựng tin nhắn
   const built = await buildScheduleMessage(scheduleKey, options.targetDate);
@@ -268,8 +322,6 @@ export async function sendSchedule(
   }
 
   // 2. Chỉ gửi đúng các nhóm đã lưu trên lịch. Không tự thêm nhóm đối tác.
-  const recipientKeys = options.recipientKey ? [options.recipientKey] : [...effectiveRecipients];
-
   const results: RecipientSendResult[] = [];
 
   // 3. Gửi tuần tự cho từng recipient (quy tắc #13: gửi từng người độc lập, không broadcast gộp)

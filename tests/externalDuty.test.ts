@@ -19,6 +19,8 @@ import {
   listExternalDutyReports,
   saveExternalDutyConfig,
   saveExternalDutyReport,
+  savePendingChanges,
+  saveReminderMark,
 } from '../src/externalDuty/repository';
 import { toSheetWriteError } from '../src/sheets/sheetsClient';
 
@@ -946,6 +948,48 @@ describe('doi command, reminder, and send hold', () => {
     expect(ambiguous.reply).toContain('a2 ca2-1 <tên>');
     expect(ambiguous.reply).toContain('a2 ca2-2 <tên>');
     expect(sheetsClient.updateSheetCell).not.toHaveBeenCalled();
+  });
+
+  it('skips Google Sheets read when both gate and culi are already reminded for the slot', async () => {
+    const readSpy = vi.spyOn(sheetsClient, 'readSheetTab');
+    const zalo = new ZaloClient('token');
+    const sendSpy = vi.spyOn(zalo, 'sendMessage').mockResolvedValue({ messageId: 'r_skip', raw: {} });
+    const now = new Date(2026, 8, 1, 17, 0);
+
+    saveReminderMark(
+      { date: dutyDateForSquad('main', now), slot: 'gate', reminderCount: 1, lastReminderSlot: '17:00', adminWarned: false },
+      mockDb
+    );
+    saveReminderMark(
+      { date: dutyDateForSquad('culi', now), slot: 'culi', reminderCount: 1, lastReminderSlot: '17:00', adminWarned: false },
+      mockDb
+    );
+
+    const res = await runExternalDutyReminders(now, { zaloClient: zalo, database: mockDb });
+    expect(res).toEqual({ triggered: false, slotTime: '17:00', reason: 'already_reminded' });
+    expect(readSpy).not.toHaveBeenCalled();
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
+
+  it('expires pending confirmation entries after the 30-minute TTL', () => {
+    const baseMs = Date.now();
+    const item = {
+      squad: 'main' as const,
+      date: '02/09/2026',
+      shiftKey: 'Ca 2 (06:00 - 07:00)',
+      shiftLabel: 'Ca 2 (06:00 - 07:00)',
+      caNumber: 2,
+      alias: 'a2',
+      names: ['Lê Hoàng Vũ'],
+      cleared: false,
+      previous: 'Nguyễn Kiến Quốc',
+      rowIndex: 3,
+      colIndex: 3,
+      tabName: 'Tab_Main',
+    };
+    savePendingChanges('leader_1', 'leader_1', [item], mockDb);
+    expect(getPendingChanges('leader_1', 'leader_1', mockDb, baseMs + 29 * 60 * 1000)).toHaveLength(1);
+    expect(getPendingChanges('leader_1', 'leader_1', mockDb, baseMs + 31 * 60 * 1000)).toEqual([]);
   });
 });
 

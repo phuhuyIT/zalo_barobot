@@ -69,6 +69,8 @@ export function ensureExternalDutyTables(database: Database.Database): void {
       admin_warned INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (date, slot)
     );
+
+    CREATE INDEX IF NOT EXISTS idx_ext_reports_msg ON external_duty_reports(message_id);
   `);
   initializedDbs.add(database);
 }
@@ -382,16 +384,27 @@ export interface PendingChange {
   tabName: string;
 }
 
+const PENDING_TTL_MS = 30 * 60 * 1000;
+
 export function getPendingChanges(
   senderId: string,
   chatId: string,
-  database?: Database.Database
+  database?: Database.Database,
+  nowMs: number = Date.now()
 ): PendingChange[] {
   const db = getExternalDutyDb(database);
   const row = db
-    .prepare(`SELECT items_json FROM external_duty_pending WHERE sender_id = ? AND chat_id = ?`)
-    .get(senderId, chatId) as { items_json: string } | undefined;
-  return safeJsonParse<PendingChange[]>(row?.items_json, []);
+    .prepare(
+      `SELECT items_json, created_at FROM external_duty_pending WHERE sender_id = ? AND chat_id = ?`
+    )
+    .get(senderId, chatId) as { items_json: string; created_at: string } | undefined;
+  if (!row) return [];
+  const createdMs = Date.parse(row.created_at);
+  if (Number.isFinite(createdMs) && nowMs - createdMs > PENDING_TTL_MS) {
+    clearPendingChanges(senderId, chatId, db);
+    return [];
+  }
+  return safeJsonParse<PendingChange[]>(row.items_json, []);
 }
 
 export function savePendingChanges(

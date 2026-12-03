@@ -13,7 +13,8 @@ import path from 'path';
 import { Router, Request, Response } from 'express';
 import { getConfig, getRecipientChatId } from '../config';
 import { sendSchedule, getEffectiveScheduleConfig } from '../core';
-import { ZaloClient } from '../core/zaloClient';
+import { getSharedZaloClient } from '../core/zaloClient';
+import { resolveWebhookLogPath } from '../store';
 import { handlePatrolCommand } from '../patrol';
 import { handleDoiCommand } from '../externalDuty';
 import {
@@ -27,26 +28,27 @@ import { timingSafeCompare } from '../taskproof/http/internalAuth';
 export const webhookRouter = Router();
 
 const WEBHOOK_LOG_MAX_BYTES = 5 * 1024 * 1024;
+let webhookLogChain: Promise<void> = Promise.resolve();
 
-function appendWebhookLog(line: string) {
-  try {
-    const logPath = path.resolve(process.cwd(), 'data/webhook.log');
-    const logDir = path.dirname(logPath);
-    if (!fs.existsSync(logDir)) {
-      fs.mkdirSync(logDir, { recursive: true });
-    }
-    try {
-      const size = fs.statSync(logPath).size;
-      if (size >= WEBHOOK_LOG_MAX_BYTES) {
-        fs.renameSync(logPath, `${logPath}.1`);
+function appendWebhookLog(line: string): void {
+  const entry = `[${new Date().toISOString()}] ${line}\n`;
+  webhookLogChain = webhookLogChain
+    .then(async () => {
+      const logPath = resolveWebhookLogPath();
+      await fs.promises.mkdir(path.dirname(logPath), { recursive: true });
+      try {
+        const st = await fs.promises.stat(logPath);
+        if (st.size >= WEBHOOK_LOG_MAX_BYTES) {
+          await fs.promises.rename(logPath, `${logPath}.1`);
+        }
+      } catch {
+        // file chưa có
       }
-    } catch {
-      // file chưa có
-    }
-    fs.appendFileSync(logPath, `[${new Date().toISOString()}] ${line}\n`);
-  } catch (err: unknown) {
-    console.error('[Webhook] Lỗi ghi log webhook:', err);
-  }
+      await fs.promises.appendFile(logPath, entry);
+    })
+    .catch((err: unknown) => {
+      console.error('[Webhook] Lỗi ghi log webhook:', err);
+    });
 }
 
 webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
@@ -164,7 +166,7 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
 
     // Lệnh hỗ trợ kiểm tra định danh: /id hoặc /myid
     if (text === '/id' || text === '/myid') {
-      const zalo = new ZaloClient();
+      const zalo = getSharedZaloClient();
       try {
         await zalo.sendMessage(
           chatId,

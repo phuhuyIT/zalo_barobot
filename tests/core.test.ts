@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { GoogleAuth } from 'google-auth-library';
 import { sendSchedule, buildScheduleMessage } from '../src/core';
 import { ZaloClient } from '../src/core/zaloClient';
 import * as sheetsModule from '../src/sheets';
+import { updateSheetCellsBatch } from '../src/sheets/sheetsClient';
 import * as configModule from '../src/config';
 import * as storeModule from '../src/store';
 import Database from 'better-sqlite3';
@@ -135,11 +137,13 @@ describe('Core send_schedule()', () => {
     expect(history[0].old_message_deleted).toBe(true);
   });
 
-  it('skips sending when isAutomated is true and already sent today (Idempotency)', async () => {
+  it('skips sending and Sheets fetch when isAutomated is true and already sent today (Idempotency)', async () => {
     storeModule.saveLastMessage('main_duty', 'chat_group_123', 'msg_already_sent', '01/09/2026', mockDb);
 
     const mockZalo = new ZaloClient('dummy_token');
     const sendSpy = vi.spyOn(mockZalo, 'sendMessage');
+    const fetchDutySpy = vi.mocked(sheetsModule.fetchDutySchedule);
+    fetchDutySpy.mockClear();
 
     const sendRes = await sendSchedule('main_duty', {
       isAutomated: true,
@@ -149,6 +153,7 @@ describe('Core send_schedule()', () => {
 
     expect(sendRes.results[0].skippedDueToIdempotency).toBe(true);
     expect(sendSpy).not.toHaveBeenCalled();
+    expect(fetchDutySpy).not.toHaveBeenCalled();
   });
 
   it('sends to overridden recipients sequentially (F12)', async () => {
@@ -199,5 +204,37 @@ describe('Core send_schedule()', () => {
     expect(sendRes.results).toHaveLength(1);
     expect(sendRes.results[0].success).toBe(true);
     expect(sendSpy).toHaveBeenCalled();
+  });
+
+  it('updateSheetCellsBatch sends one values:batchUpdate POST with expected ranges and RAW values', async () => {
+    const authSpy = vi
+      .spyOn(GoogleAuth.prototype, 'getClient')
+      .mockResolvedValue({ getAccessToken: async () => ({ token: 'tok_batch_test' }) } as never);
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response('{}', { status: 200 }));
+
+    try {
+      await updateSheetCellsBatch('sheet_1', [
+        { tabName: 'Tab_Main', rowIndex: 2, colIndex: 4, value: 'Nguyen Van A' },
+        { tabName: 'Tab_Main', rowIndex: 2, colIndex: 5, value: 'Tran Van B' },
+      ]);
+
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+      const [url, init] = fetchSpy.mock.calls[0];
+      expect(String(url)).toBe('https://sheets.googleapis.com/v4/spreadsheets/sheet_1/values:batchUpdate');
+      expect(init?.method).toBe('POST');
+      const body = JSON.parse(String(init?.body));
+      expect(body).toEqual({
+        valueInputOption: 'RAW',
+        data: [
+          { range: "'Tab_Main'!E3", values: [['Nguyen Van A']] },
+          { range: "'Tab_Main'!F3", values: [['Tran Van B']] },
+        ],
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      authSpy.mockRestore();
+    }
   });
 });

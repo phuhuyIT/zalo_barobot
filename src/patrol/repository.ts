@@ -294,6 +294,22 @@ export function seedDefaultPatrolMembers(database: Database.Database): void {
   }
 }
 
+function mapSiteConfigRow(row: any): PatrolSiteConfig {
+  return {
+    siteKey: row.site_key,
+    displayName: row.display_name,
+    leaderUserId: row.leader_user_id || '',
+    leaderUserId2: row.leader_user_id_2 || '',
+    chatId: row.chat_id || '',
+    mergeWithSheet: Boolean(row.merge_with_sheet),
+    reminderTimes: safeJsonParse<string[]>(row.reminder_times, ['06:30', '06:35', '06:40']),
+    maxReminders: row.max_reminders || 3,
+    enabled: Boolean(row.enabled),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 /**
  * Lấy tất cả cấu hình các site tuần tra.
  */
@@ -304,19 +320,7 @@ export function getPatrolSiteConfigs(database?: Database.Database): PatrolSiteCo
       .prepare(`SELECT site_key, display_name, leader_user_id, leader_user_id_2, chat_id, merge_with_sheet, reminder_times, max_reminders, enabled, created_at, updated_at FROM patrol_site_configs ORDER BY site_key ASC`)
       .all() as any[];
 
-    return rows.map((r) => ({
-      siteKey: r.site_key,
-      displayName: r.display_name,
-      leaderUserId: r.leader_user_id || '',
-      leaderUserId2: r.leader_user_id_2 || '',
-      chatId: r.chat_id || '',
-      mergeWithSheet: Boolean(r.merge_with_sheet),
-      reminderTimes: safeJsonParse<string[]>(r.reminder_times, ['06:30', '06:35', '06:40']),
-      maxReminders: r.max_reminders || 3,
-      enabled: Boolean(r.enabled),
-      createdAt: r.created_at,
-      updatedAt: r.updated_at,
-    }));
+    return rows.map(mapSiteConfigRow);
   } catch (err: unknown) {
     console.error('[PatrolRepo] Lỗi đọc danh sách patrol_site_configs:', err);
     return [];
@@ -338,21 +342,7 @@ export function getPatrolSiteConfig(
     )
     .get(siteKey) as any;
 
-  if (!row) return null;
-
-  return {
-    siteKey: row.site_key,
-    displayName: row.display_name,
-    leaderUserId: row.leader_user_id || '',
-    leaderUserId2: row.leader_user_id_2 || '',
-    chatId: row.chat_id || '',
-    mergeWithSheet: Boolean(row.merge_with_sheet),
-    reminderTimes: safeJsonParse<string[]>(row.reminder_times, ['06:30', '06:35', '06:40']),
-    maxReminders: row.max_reminders || 3,
-    enabled: Boolean(row.enabled),
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
+  return row ? mapSiteConfigRow(row) : null;
 }
 
 /**
@@ -363,50 +353,37 @@ export function savePatrolSiteConfig(
   database?: Database.Database
 ): PatrolSiteConfig {
   const d = getPatrolDb(database);
-  const now = new Date().toISOString();
-  const existing = getPatrolSiteConfig(config.siteKey, d);
+  return d.transaction(() => {
+    const now = new Date().toISOString();
+    const existing = getPatrolSiteConfig(config.siteKey, d);
 
-  const displayName = config.displayName ?? existing?.displayName ?? config.siteKey;
-  const leaderUserId = config.leaderUserId !== undefined ? config.leaderUserId.trim() : (existing?.leaderUserId || '');
-  const leaderUserId2 = config.leaderUserId2 !== undefined ? config.leaderUserId2.trim() : (existing?.leaderUserId2 || '');
-  const chatId = config.chatId !== undefined ? config.chatId.trim() : (existing?.chatId || '');
-  const mergeWithSheet = config.mergeWithSheet !== undefined ? (config.mergeWithSheet ? 1 : 0) : (existing?.mergeWithSheet ? 1 : 0);
-  const reminderTimes = JSON.stringify(config.reminderTimes ?? existing?.reminderTimes ?? ['06:30', '06:35', '06:40']);
-  const maxReminders = config.maxReminders ?? existing?.maxReminders ?? 3;
-  const enabled = config.enabled !== undefined ? (config.enabled ? 1 : 0) : (existing?.enabled ? 1 : 0);
+    const displayName = config.displayName ?? existing?.displayName ?? config.siteKey;
+    const leaderUserId = config.leaderUserId !== undefined ? config.leaderUserId.trim() : (existing?.leaderUserId || '');
+    const leaderUserId2 = config.leaderUserId2 !== undefined ? config.leaderUserId2.trim() : (existing?.leaderUserId2 || '');
+    const chatId = config.chatId !== undefined ? config.chatId.trim() : (existing?.chatId || '');
+    const mergeWithSheet = config.mergeWithSheet !== undefined ? (config.mergeWithSheet ? 1 : 0) : (existing?.mergeWithSheet ? 1 : 0);
+    const reminderTimes = JSON.stringify(config.reminderTimes ?? existing?.reminderTimes ?? ['06:30', '06:35', '06:40']);
+    const maxReminders = config.maxReminders ?? existing?.maxReminders ?? 3;
+    const enabled = config.enabled !== undefined ? (config.enabled ? 1 : 0) : (existing?.enabled ? 1 : 0);
 
-  if (existing) {
-    d.prepare(`
-      UPDATE patrol_site_configs
-      SET display_name = ?,
-          leader_user_id = ?,
-          leader_user_id_2 = ?,
-          chat_id = ?,
-          merge_with_sheet = ?,
-          reminder_times = ?,
-          max_reminders = ?,
-          enabled = ?,
-          updated_at = ?
-      WHERE site_key = ?
-    `).run(
-      displayName,
-      leaderUserId,
-      leaderUserId2,
-      chatId,
-      mergeWithSheet,
-      reminderTimes,
-      maxReminders,
-      enabled,
-      now,
-      config.siteKey
-    );
-  } else {
-    d.prepare(`
+    const row = d.prepare(`
       INSERT INTO patrol_site_configs (
         site_key, display_name, leader_user_id, leader_user_id_2, chat_id, merge_with_sheet,
         reminder_times, max_reminders, enabled, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
+      ON CONFLICT(site_key) DO UPDATE SET
+        display_name = excluded.display_name,
+        leader_user_id = excluded.leader_user_id,
+        leader_user_id_2 = excluded.leader_user_id_2,
+        chat_id = excluded.chat_id,
+        merge_with_sheet = excluded.merge_with_sheet,
+        reminder_times = excluded.reminder_times,
+        max_reminders = excluded.max_reminders,
+        enabled = excluded.enabled,
+        updated_at = excluded.updated_at
+      RETURNING site_key, display_name, leader_user_id, leader_user_id_2, chat_id, merge_with_sheet,
+                reminder_times, max_reminders, enabled, created_at, updated_at
+    `).get(
       config.siteKey,
       displayName,
       leaderUserId,
@@ -418,11 +395,41 @@ export function savePatrolSiteConfig(
       enabled,
       now,
       now
-    );
-  }
+    ) as any;
 
-  return getPatrolSiteConfig(config.siteKey, d)!;
+    return mapSiteConfigRow(row);
+  })();
 }
+
+function mapDailyStatusRow(row: any, fallbackSiteKey?: string): PatrolDailyStatus {
+  const members: string[] = safeJsonParse<string[]>(row.selected_members, []);
+  const shifts: PatrolShift[] = safeJsonParse<PatrolShift[]>(row.shifts, []);
+
+  return {
+    id: row.id,
+    date: row.date,
+    siteKey: row.site_key || fallbackSiteKey || 'site_1',
+    groupId: row.group_id,
+    senderId: row.sender_id,
+    leaderUserId: row.leader_user_id,
+    submitted: Boolean(row.submitted),
+    hasPatrol: row.has_patrol !== undefined ? Boolean(row.has_patrol) : true,
+    selectedMembers: members,
+    shifts: shifts.length > 0 ? shifts : (members.length > 0 ? [{ shiftNumber: 1, shiftLabel: 'Ca 1', members }] : []),
+    rawMessage: row.raw_message || undefined,
+    messageId: row.message_id || undefined,
+    receivedAt: row.received_at || undefined,
+    reminderCount: row.reminder_count || 0,
+    lastReminderAt: row.last_reminder_at || null,
+    status: row.status,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+const DAILY_STATUS_COLUMNS = `id, date, site_key, group_id, sender_id, leader_user_id, submitted,
+  has_patrol, selected_members, shifts, raw_message, message_id, received_at,
+  reminder_count, last_reminder_at, status, created_at, updated_at`;
 
 /**
  * Lấy trạng thái đi tuần của một ngày cụ thể (DD/MM/YYYY).
@@ -447,39 +454,13 @@ export function getPatrolDailyStatus(
 
   const row = d
     .prepare(
-      `SELECT id, date, site_key, group_id, sender_id, leader_user_id, submitted,
-              has_patrol, selected_members, shifts, raw_message, message_id, received_at,
-              reminder_count, last_reminder_at, status, created_at, updated_at
+      `SELECT ${DAILY_STATUS_COLUMNS}
        FROM patrol_daily_status
        WHERE date = ? AND site_key = ?`
     )
     .get(date, siteKey) as any;
 
-  if (!row) return null;
-
-  const members: string[] = safeJsonParse<string[]>(row.selected_members, []);
-  const shifts: PatrolShift[] = safeJsonParse<PatrolShift[]>(row.shifts, []);
-
-  return {
-    id: row.id,
-    date: row.date,
-    siteKey: row.site_key || siteKey,
-    groupId: row.group_id,
-    senderId: row.sender_id,
-    leaderUserId: row.leader_user_id,
-    submitted: Boolean(row.submitted),
-    hasPatrol: row.has_patrol !== undefined ? Boolean(row.has_patrol) : true,
-    selectedMembers: members,
-    shifts: shifts.length > 0 ? shifts : (members.length > 0 ? [{ shiftNumber: 1, shiftLabel: 'Ca 1', members }] : []),
-    rawMessage: row.raw_message || undefined,
-    messageId: row.message_id || undefined,
-    receivedAt: row.received_at || undefined,
-    reminderCount: row.reminder_count || 0,
-    lastReminderAt: row.last_reminder_at || null,
-    status: row.status,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
+  return row ? mapDailyStatusRow(row, siteKey) : null;
 }
 
 /**
@@ -492,39 +473,13 @@ export function getAllPatrolDailyStatusForDate(
   const d = getPatrolDb(database);
   const rows = d
     .prepare(
-      `SELECT id, date, site_key, group_id, sender_id, leader_user_id, submitted,
-              has_patrol, selected_members, shifts, raw_message, message_id, received_at,
-              reminder_count, last_reminder_at, status, created_at, updated_at
+      `SELECT ${DAILY_STATUS_COLUMNS}
        FROM patrol_daily_status
        WHERE date = ? ORDER BY site_key ASC`
     )
     .all(date) as any[];
 
-  return rows.map((row) => {
-    const members: string[] = safeJsonParse<string[]>(row.selected_members, []);
-    const shifts: PatrolShift[] = safeJsonParse<PatrolShift[]>(row.shifts, []);
-
-    return {
-      id: row.id,
-      date: row.date,
-      siteKey: row.site_key,
-      groupId: row.group_id,
-      senderId: row.sender_id,
-      leaderUserId: row.leader_user_id,
-      submitted: Boolean(row.submitted),
-      hasPatrol: row.has_patrol !== undefined ? Boolean(row.has_patrol) : true,
-      selectedMembers: members,
-      shifts: shifts.length > 0 ? shifts : (members.length > 0 ? [{ shiftNumber: 1, shiftLabel: 'Ca 1', members }] : []),
-      rawMessage: row.raw_message || undefined,
-      messageId: row.message_id || undefined,
-      receivedAt: row.received_at || undefined,
-      reminderCount: row.reminder_count || 0,
-      lastReminderAt: row.last_reminder_at || null,
-      status: row.status,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    };
-  });
+  return rows.map((row) => mapDailyStatusRow(row));
 }
 
 /**
@@ -566,47 +521,29 @@ export function savePatrolSubmission(
   const membersJson = JSON.stringify(selectedMembers);
   const shiftsJson = JSON.stringify(shifts);
 
-  const existing = getPatrolDailyStatus(params.date, siteKey, d);
-
-  if (existing) {
-    d.prepare(
-      `UPDATE patrol_daily_status
-       SET group_id = ?,
-           sender_id = ?,
-           leader_user_id = ?,
-           submitted = 1,
-           has_patrol = ?,
-           selected_members = ?,
-           shifts = ?,
-           raw_message = ?,
-           message_id = ?,
-           received_at = ?,
-           status = ?,
-           updated_at = ?
-       WHERE date = ? AND site_key = ?`
-    ).run(
-      params.groupId,
-      params.senderId,
-      params.leaderUserId,
-      hasPatrol,
-      membersJson,
-      shiftsJson,
-      params.rawMessage || null,
-      params.messageId || null,
-      receivedAt,
-      statusStr,
-      now,
-      params.date,
-      siteKey
-    );
-  } else {
-    d.prepare(
+  const row = d
+    .prepare(
       `INSERT INTO patrol_daily_status (
          date, site_key, group_id, sender_id, leader_user_id, submitted,
          has_patrol, selected_members, shifts, raw_message, message_id, received_at,
          reminder_count, last_reminder_at, status, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`
-    ).run(
+       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)
+       ON CONFLICT(date, site_key) DO UPDATE SET
+         group_id = excluded.group_id,
+         sender_id = excluded.sender_id,
+         leader_user_id = excluded.leader_user_id,
+         submitted = 1,
+         has_patrol = excluded.has_patrol,
+         selected_members = excluded.selected_members,
+         shifts = excluded.shifts,
+         raw_message = excluded.raw_message,
+         message_id = excluded.message_id,
+         received_at = excluded.received_at,
+         status = excluded.status,
+         updated_at = excluded.updated_at
+       RETURNING ${DAILY_STATUS_COLUMNS}`
+    )
+    .get(
       params.date,
       siteKey,
       params.groupId,
@@ -621,10 +558,9 @@ export function savePatrolSubmission(
       statusStr,
       now,
       now
-    );
-  }
+    ) as any;
 
-  return getPatrolDailyStatus(params.date, siteKey, d)!;
+  return mapDailyStatusRow(row, siteKey);
 }
 
 /**
@@ -645,24 +581,20 @@ export function updatePatrolReminder(
   const now = new Date().toISOString();
   const siteKey = params.siteKey || 'site_1';
 
-  const existing = getPatrolDailyStatus(params.date, siteKey, d);
-
-  if (existing) {
-    d.prepare(
-      `UPDATE patrol_daily_status
-       SET reminder_count = ?,
-           last_reminder_at = ?,
-           updated_at = ?
-       WHERE date = ? AND site_key = ?`
-    ).run(params.reminderCount, params.lastReminderAt, now, params.date, siteKey);
-  } else {
-    d.prepare(
+  const row = d
+    .prepare(
       `INSERT INTO patrol_daily_status (
          date, site_key, group_id, sender_id, leader_user_id, submitted,
          has_patrol, selected_members, shifts, reminder_count, last_reminder_at, status,
          created_at, updated_at
-       ) VALUES (?, ?, ?, '', ?, 0, 1, '[]', '[]', ?, ?, 'pending', ?, ?)`
-    ).run(
+       ) VALUES (?, ?, ?, '', ?, 0, 1, '[]', '[]', ?, ?, 'pending', ?, ?)
+       ON CONFLICT(date, site_key) DO UPDATE SET
+         reminder_count = excluded.reminder_count,
+         last_reminder_at = excluded.last_reminder_at,
+         updated_at = excluded.updated_at
+       RETURNING ${DAILY_STATUS_COLUMNS}`
+    )
+    .get(
       params.date,
       siteKey,
       params.groupId,
@@ -671,10 +603,21 @@ export function updatePatrolReminder(
       params.lastReminderAt,
       now,
       now
-    );
-  }
+    ) as any;
 
-  return getPatrolDailyStatus(params.date, siteKey, d)!;
+  return mapDailyStatusRow(row, siteKey);
+}
+
+function mapSummaryRow(row: any): PatrolSummaryDailyStatus {
+  return {
+    date: row.date,
+    summarySent: Boolean(row.summary_sent),
+    sentAt: row.sent_at || null,
+    messageId: row.message_id || null,
+    lastContent: row.last_content || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 /**
@@ -692,17 +635,7 @@ export function getPatrolSummaryStatus(
     )
     .get(date) as any;
 
-  if (!row) return null;
-
-  return {
-    date: row.date,
-    summarySent: Boolean(row.summary_sent),
-    sentAt: row.sent_at || null,
-    messageId: row.message_id || null,
-    lastContent: row.last_content || null,
-    createdAt: row.created_at,
-    updatedAt: row.updated_at,
-  };
+  return row ? mapSummaryRow(row) : null;
 }
 
 /**
@@ -720,42 +653,31 @@ export function savePatrolSummaryStatus(
 ): PatrolSummaryDailyStatus {
   const d = getPatrolDb(database);
   const now = new Date().toISOString();
-  const existing = getPatrolSummaryStatus(params.date, d);
-
-  if (existing) {
-    d.prepare(`
-      UPDATE patrol_summary_status
-      SET summary_sent = ?,
-          sent_at = ?,
-          message_id = ?,
-          last_content = ?,
-          updated_at = ?
-      WHERE date = ?
-    `).run(
-      params.summarySent ? 1 : 0,
-      params.sentAt || now,
-      params.messageId || null,
-      params.lastContent || null,
-      now,
-      params.date
-    );
-  } else {
-    d.prepare(`
+  const sentAt = params.sentAt || now;
+  const row = d
+    .prepare(`
       INSERT INTO patrol_summary_status (
         date, summary_sent, sent_at, message_id, last_content, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(
+      ON CONFLICT(date) DO UPDATE SET
+        summary_sent = excluded.summary_sent,
+        sent_at = excluded.sent_at,
+        message_id = excluded.message_id,
+        last_content = excluded.last_content,
+        updated_at = excluded.updated_at
+      RETURNING date, summary_sent, sent_at, message_id, last_content, created_at, updated_at
+    `)
+    .get(
       params.date,
       params.summarySent ? 1 : 0,
-      params.sentAt || now,
+      sentAt,
       params.messageId || null,
       params.lastContent || null,
       now,
       now
-    );
-  }
+    ) as any;
 
-  return getPatrolSummaryStatus(params.date, d)!;
+  return mapSummaryRow(row);
 }
 
 /**
@@ -947,47 +869,29 @@ export function savePatrolReporterSubmission(
     selectedMembers = shifts.flatMap((s) => s.members);
   }
 
-  const existing = getPatrolReporterStatus(params.date, params.siteKey, params.reporterUserId, d);
-  if (existing) {
-    d.prepare(
-      `UPDATE patrol_reporter_status
-       SET group_id = ?,
-           sender_id = ?,
-           submitted = 1,
-           has_patrol = ?,
-           is_multi_shift = ?,
-           selected_members = ?,
-           shifts = ?,
-           raw_message = ?,
-           message_id = ?,
-           received_at = ?,
-           status = ?,
-           updated_at = ?
-       WHERE date = ? AND site_key = ? AND reporter_user_id = ?`
-    ).run(
-      params.groupId,
-      params.senderId,
-      hasPatrol,
-      isMultiShift,
-      JSON.stringify(selectedMembers),
-      JSON.stringify(shifts),
-      params.rawMessage || null,
-      params.messageId || null,
-      receivedAt,
-      statusStr,
-      now,
-      params.date,
-      params.siteKey,
-      params.reporterUserId
-    );
-  } else {
-    d.prepare(
+  const row = d
+    .prepare(
       `INSERT INTO patrol_reporter_status (
          date, site_key, reporter_user_id, group_id, sender_id, submitted,
          has_patrol, is_multi_shift, selected_members, shifts, raw_message, message_id, received_at,
          reminder_count, last_reminder_at, status, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)`
-    ).run(
+       ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?, ?)
+       ON CONFLICT(date, site_key, reporter_user_id) DO UPDATE SET
+         group_id = excluded.group_id,
+         sender_id = excluded.sender_id,
+         submitted = 1,
+         has_patrol = excluded.has_patrol,
+         is_multi_shift = excluded.is_multi_shift,
+         selected_members = excluded.selected_members,
+         shifts = excluded.shifts,
+         raw_message = excluded.raw_message,
+         message_id = excluded.message_id,
+         received_at = excluded.received_at,
+         status = excluded.status,
+         updated_at = excluded.updated_at
+       RETURNING ${REPORTER_COLUMNS}`
+    )
+    .get(
       params.date,
       params.siteKey,
       params.reporterUserId,
@@ -1003,10 +907,9 @@ export function savePatrolReporterSubmission(
       statusStr,
       now,
       now
-    );
-  }
+    ) as any;
 
-  return getPatrolReporterStatus(params.date, params.siteKey, params.reporterUserId, d)!;
+  return mapReporterRow(row);
 }
 
 /**
@@ -1025,31 +928,20 @@ export function updatePatrolReporterReminder(
 ): PatrolReporterStatus {
   const d = getPatrolDb(database);
   const now = new Date().toISOString();
-  const existing = getPatrolReporterStatus(params.date, params.siteKey, params.reporterUserId, d);
-
-  if (existing) {
-    d.prepare(
-      `UPDATE patrol_reporter_status
-       SET reminder_count = ?,
-           last_reminder_at = ?,
-           updated_at = ?
-       WHERE date = ? AND site_key = ? AND reporter_user_id = ?`
-    ).run(
-      params.reminderCount,
-      params.lastReminderAt,
-      now,
-      params.date,
-      params.siteKey,
-      params.reporterUserId
-    );
-  } else {
-    d.prepare(
+  const row = d
+    .prepare(
       `INSERT INTO patrol_reporter_status (
          date, site_key, reporter_user_id, group_id, sender_id, submitted,
          has_patrol, is_multi_shift, selected_members, shifts, reminder_count, last_reminder_at,
          status, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, '', 0, 1, 0, '[]', '[]', ?, ?, 'pending', ?, ?)`
-    ).run(
+       ) VALUES (?, ?, ?, ?, '', 0, 1, 0, '[]', '[]', ?, ?, 'pending', ?, ?)
+       ON CONFLICT(date, site_key, reporter_user_id) DO UPDATE SET
+         reminder_count = excluded.reminder_count,
+         last_reminder_at = excluded.last_reminder_at,
+         updated_at = excluded.updated_at
+       RETURNING ${REPORTER_COLUMNS}`
+    )
+    .get(
       params.date,
       params.siteKey,
       params.reporterUserId,
@@ -1058,10 +950,9 @@ export function updatePatrolReporterReminder(
       params.lastReminderAt,
       now,
       now
-    );
-  }
+    ) as any;
 
-  return getPatrolReporterStatus(params.date, params.siteKey, params.reporterUserId, d)!;
+  return mapReporterRow(row);
 }
 
 /**
@@ -1073,28 +964,30 @@ export function resetPatrolDailyStatus(
   database?: Database.Database
 ): { deletedDaily: number; deletedSummary: number } {
   const d = getPatrolDb(database);
-  let deletedDaily: number;
-  let deletedSummary = 0;
+  return d.transaction(() => {
+    let deletedDaily: number;
+    let deletedSummary = 0;
 
-  if (date && siteKey) {
-    const info = d.prepare(`DELETE FROM patrol_daily_status WHERE date = ? AND site_key = ?`).run(date, siteKey);
-    const infoRep = d
-      .prepare(`DELETE FROM patrol_reporter_status WHERE date = ? AND site_key = ?`)
-      .run(date, siteKey);
-    deletedDaily = info.changes + infoRep.changes;
-  } else if (date) {
-    const info1 = d.prepare(`DELETE FROM patrol_daily_status WHERE date = ?`).run(date);
-    const infoRep = d.prepare(`DELETE FROM patrol_reporter_status WHERE date = ?`).run(date);
-    const info2 = d.prepare(`DELETE FROM patrol_summary_status WHERE date = ?`).run(date);
-    deletedDaily = info1.changes + infoRep.changes;
-    deletedSummary = info2.changes;
-  } else {
-    const info1 = d.prepare(`DELETE FROM patrol_daily_status`).run();
-    const infoRep = d.prepare(`DELETE FROM patrol_reporter_status`).run();
-    const info2 = d.prepare(`DELETE FROM patrol_summary_status`).run();
-    deletedDaily = info1.changes + infoRep.changes;
-    deletedSummary = info2.changes;
-  }
+    if (date && siteKey) {
+      const info = d.prepare(`DELETE FROM patrol_daily_status WHERE date = ? AND site_key = ?`).run(date, siteKey);
+      const infoRep = d
+        .prepare(`DELETE FROM patrol_reporter_status WHERE date = ? AND site_key = ?`)
+        .run(date, siteKey);
+      deletedDaily = info.changes + infoRep.changes;
+    } else if (date) {
+      const info1 = d.prepare(`DELETE FROM patrol_daily_status WHERE date = ?`).run(date);
+      const infoRep = d.prepare(`DELETE FROM patrol_reporter_status WHERE date = ?`).run(date);
+      const info2 = d.prepare(`DELETE FROM patrol_summary_status WHERE date = ?`).run(date);
+      deletedDaily = info1.changes + infoRep.changes;
+      deletedSummary = info2.changes;
+    } else {
+      const info1 = d.prepare(`DELETE FROM patrol_daily_status`).run();
+      const infoRep = d.prepare(`DELETE FROM patrol_reporter_status`).run();
+      const info2 = d.prepare(`DELETE FROM patrol_summary_status`).run();
+      deletedDaily = info1.changes + infoRep.changes;
+      deletedSummary = info2.changes;
+    }
 
-  return { deletedDaily, deletedSummary };
+    return { deletedDaily, deletedSummary };
+  })();
 }

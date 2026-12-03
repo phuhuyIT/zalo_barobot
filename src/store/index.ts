@@ -82,7 +82,7 @@ export function getDatabase(customPath?: string): Database.Database {
     }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`Cannot create SQLite directory ${dir} (uid=${process.getuid?.() ?? 'n/a'}): ${msg}`);
+    throw new Error(`Cannot create SQLite directory ${dir} (uid=${process.getuid?.() ?? 'n/a'}): ${msg}`, { cause: err });
   }
 
   console.log(`[Store] Opening SQLite at ${dbPath} (uid=${process.getuid?.() ?? 'n/a'})`);
@@ -92,7 +92,8 @@ export function getDatabase(customPath?: string): Database.Database {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(
       `Cannot open SQLite at ${dbPath} (uid=${process.getuid?.() ?? 'n/a'}). ` +
-        `On Railway the volume must be mounted at /data and DATABASE_PATH=/data/app.db. ${msg}`
+        `On Railway the volume must be mounted at /data and DATABASE_PATH=/data/app.db. ${msg}`,
+      { cause: err }
     );
   }
   configureSqliteConnection(db);
@@ -619,12 +620,16 @@ export function resetScheduleSentStatus(
   return { deletedLastMessage, deletedHistory };
 }
 
+export function resolveWebhookLogPath(customDbPath?: string): string {
+  return path.join(path.dirname(resolveDatabasePath(customDbPath)), 'webhook.log');
+}
+
 /**
- * Xóa trắng file data/webhook.log
+ * Xóa trắng file webhook.log cạnh DB hiện tại.
  */
 export function clearWebhookLog(): boolean {
   try {
-    const logPath = path.resolve(process.cwd(), 'data/webhook.log');
+    const logPath = resolveWebhookLogPath();
     if (fs.existsSync(logPath)) {
       fs.writeFileSync(logPath, '');
     }

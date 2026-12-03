@@ -186,3 +186,23 @@ export function resolveLookupDate(
 
   return vn.dateDMY;
 }
+
+const REMINDER_GRACE_MINUTES = 4;
+
+export function minutesOfDay(timeHM: string): number {
+  const [h, m] = timeHM.split(':').map(Number);
+  return (Number(h) || 0) * 60 + (Number(m) || 0);
+}
+
+/** Mốc nhắc trong cửa sổ [slot, slot + 4 phút]; nếu nhiều mốc khớp thì chọn mốc trễ hơn. */
+export function reminderSlotForNow(reminderTimes: string[], currentTime: string): string | null {
+  const slots = reminderTimes.filter((time) => /^\d{2}:\d{2}$/.test(time));
+  if (slots.includes(currentTime)) return currentTime;
+  const now = minutesOfDay(currentTime);
+  let chosen: string | null = null;
+  for (const slot of [...slots].sort((a, b) => minutesOfDay(a) - minutesOfDay(b))) {
+    const delta = now - minutesOfDay(slot);
+    if (delta > 0 && delta <= REMINDER_GRACE_MINUTES) chosen = slot;
+  }
+  return chosen;
+}

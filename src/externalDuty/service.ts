@@ -4,10 +4,11 @@
 
 import Database from 'better-sqlite3';
 import { getRecipientChatId } from '../config';
-import { getEffectiveScheduleConfig } from '../core/sendSchedule';
-import { ZaloClient, ZaloTextStyle } from '../core/zaloClient';
-import { readSheetTab, updateSheetCell } from '../sheets/sheetsClient';
+import { getEffectiveScheduleConfig, sendSchedule } from '../core/sendSchedule';
+import { getSharedZaloClient, ZaloClient, ZaloTextStyle } from '../core/zaloClient';
+import { readSheetTab, SheetCellUpdate, updateSheetCell, updateSheetCellsBatch } from '../sheets/sheetsClient';
 import { getVietnamTimeParts } from '../sheets/dateUtils';
+import { hasSentToday } from '../store';
 import { getPatrolMembers } from '../patrol/repository';
 import {
   columnHeaders,
@@ -19,7 +20,7 @@ import {
   shiftCommandToken,
   subSlotFromHeader,
 } from './columns';
-import { parseConfirmWord, parseDoiMessage } from './parser';
+import { looksLikeDoiCommand, parseConfirmWord, parseDoiMessage } from './parser';
 import { dutyDateForSquad, minutesOf, sendTimeForSquad } from './prepare';
 import {
   clearPendingChanges,
@@ -118,13 +119,28 @@ async function readDutyRow(
   return { rowIndex: read.rowIndex, columns: read.columns, tabName };
 }
 
+async function readDutyRowCached(
+  squad: ExternalSquad,
+  date: string,
+  options: DoiCommandOptions,
+  cache: Map<string, { rowIndex: number; columns: ShiftColumn[]; tabName: string }>
+): Promise<{ rowIndex: number; columns: ShiftColumn[]; tabName: string }> {
+  const key = `${squad}|${date}`;
+  const hit = cache.get(key);
+  if (hit) return hit;
+  const fresh = await readDutyRow(squad, date, options);
+  cache.set(key, fresh);
+  return fresh;
+}
+
 async function locatePendingCell(
   item: PendingChange,
-  options: DoiCommandOptions
+  options: DoiCommandOptions,
+  cache: Map<string, { rowIndex: number; columns: ShiftColumn[]; tabName: string }>
 ): Promise<{ ok: true; tabName: string; rowIndex: number; colIndex: number } | { ok: false; message: string }> {
   let read: { rowIndex: number; columns: ShiftColumn[]; tabName: string };
   try {
-    read = await readDutyRow(item.squad, item.date, options);
+    read = await readDutyRowCached(item.squad, item.date, options, cache);
   } catch (err: unknown) {
     return { ok: false, message: visibleError(err, `Không đọc được sheet ${squadLabel(item.squad)}.`) };
   }
@@ -147,23 +163,30 @@ export async function handleDoiCommand(
   options: DoiCommandOptions = {}
 ): Promise<DoiCommandResult> {
   const text = (payload.text || '').trim();
+  const senderId = (payload.senderId || '').trim();
+  const chatId = (payload.chatId || '').trim();
   const config = getExternalDutyConfig(options.database);
   const confirm = parseConfirmWord(text);
+
+  if (confirm) {
+    if (!config.partnerLeaderUserId || !canEdit(senderId, config)) {
+      return { handled: false, success: false };
+    }
+  } else {
+    if (!looksLikeDoiCommand(text, config)) {
+      return { handled: false, success: false };
+    }
+    if (!config.partnerLeaderUserId) {
+      return { handled: true, success: false, ignoredReason: 'not_configured' };
+    }
+    if (!canEdit(senderId, config)) {
+      return { handled: true, success: false, ignoredReason: 'unauthorized_sender' };
+    }
+  }
+
   const parsed = confirm ? null : parseDoiMessage(text, config, getPatrolMembers(options.database));
   if (!confirm && parsed && !parsed.ok && parsed.notCommand) {
     return { handled: false, success: false };
-  }
-  if (!confirm && !parsed) {
-    return { handled: false, success: false };
-  }
-  if (!config.partnerLeaderUserId) {
-    return { handled: true, success: false, ignoredReason: 'not_configured' };
-  }
-
-  const senderId = (payload.senderId || '').trim();
-  const chatId = (payload.chatId || '').trim();
-  if (!canEdit(senderId, config)) {
-    return { handled: true, success: false, ignoredReason: 'unauthorized_sender' };
   }
 
   const partnerChatId = resolvePartnerChatId(options.database);
@@ -199,99 +222,124 @@ export async function handleDoiCommand(
   const lines: string[] = [];
   const touched = new Set<ExternalSquad>();
   const pending: PendingChange[] = [];
-  let failed = false;
+  const rowCache = new Map<string, { rowIndex: number; columns: ShiftColumn[]; tabName: string }>();
+    const readyWrites: Array<{
+      squad: ExternalSquad;
+      date: string;
+      shiftKey: string;
+      shiftLabel: string;
+      names: string[];
+      cleared: boolean;
+      tabName: string;
+      rowIndex: number;
+      colIndex: number;
+      cellValue: string;
+    }> = [];
+    let failed = false;
 
-  for (const line of parsed.lines) {
-    const date = dutyDateForSquad(line.squad, now);
-    let columns;
-    let rowIndex = -1;
-    let tabName = '';
-    try {
-      const read = await readDutyRow(line.squad, date, options);
-      columns = read.columns;
-      rowIndex = read.rowIndex;
-      tabName = read.tabName;
-    } catch (err: unknown) {
-      lines.push(visibleError(err, `Không đọc được sheet ${squadLabel(line.squad)}.`));
-      failed = true;
-      continue;
-    }
-
-    const matched = matchShiftColumn(columns, line.shiftQuery);
-    if (!matched.ok) {
-      if (matched.reason === 'many') {
-        const alias = line.squad === 'main' ? config.aliasMain : config.aliasCuli;
-        const caNum = Number(foldText(line.shiftQuery).match(/^ca (\d+)/)?.[1] || 0);
-        const sameCa = caNum ? columns.filter((col) => col.caNumber === caNum) : columns;
-        const hints = (sameCa.length > 0 ? sameCa : columns)
-          .map((col) => `- ${col.name} (${alias} ${shiftCommandToken(col)} <tên>)`)
-          .join('\n');
-        lines.push(`Ca "${line.shiftQuery}" có nhiều vị trí. Hãy ghi rõ vị trí:\n${hints}`);
-      } else {
-        const headers = columnHeaders(columns).map((name) => `- ${name}`).join('\n');
-        lines.push(`Không thấy ca "${line.shiftQuery}". Các cột ngày ${date}:\n${headers}`);
+    for (const line of parsed.lines) {
+      const date = dutyDateForSquad(line.squad, now);
+      let columns: ShiftColumn[];
+      let rowIndex: number;
+      let tabName: string;
+      try {
+        const read = await readDutyRowCached(line.squad, date, options, rowCache);
+        columns = read.columns;
+        rowIndex = read.rowIndex;
+        tabName = read.tabName;
+      } catch (err: unknown) {
+        lines.push(visibleError(err, `Không đọc được sheet ${squadLabel(line.squad)}.`));
+        failed = true;
+        continue;
       }
-      failed = true;
-      continue;
-    }
 
-    const cellValue = line.cleared ? '' : line.names.join(', ');
-    const spreadsheetId = (process.env.GOOGLE_SHEET_ID || '').trim();
-    if (!spreadsheetId || !tabName) {
-      lines.push('Chưa cấu hình Google Sheet để ghi tên.');
-      failed = true;
-      continue;
-    }
-    const replacingSomeone = !matched.column.empty && !isChoCell(matched.column.raw);
-    if (replacingSomeone) {
-      pending.push({
+      const matched = matchShiftColumn(columns, line.shiftQuery);
+      if (!matched.ok) {
+        if (matched.reason === 'many') {
+          const alias = line.squad === 'main' ? config.aliasMain : config.aliasCuli;
+          const caNum = Number(foldText(line.shiftQuery).match(/^ca (\d+)/)?.[1] || 0);
+          const sameCa = caNum ? columns.filter((col) => col.caNumber === caNum) : columns;
+          const hints = (sameCa.length > 0 ? sameCa : columns)
+            .map((col) => `- ${col.name} (${alias} ${shiftCommandToken(col)} <tên>)`)
+            .join('\n');
+          lines.push(`Ca "${line.shiftQuery}" có nhiều vị trí. Hãy ghi rõ vị trí:\n${hints}`);
+        } else {
+          const headers = columnHeaders(columns).map((name) => `- ${name}`).join('\n');
+          lines.push(`Không thấy ca "${line.shiftQuery}". Các cột ngày ${date}:\n${headers}`);
+        }
+        failed = true;
+        continue;
+      }
+
+      const cellValue = line.cleared ? '' : line.names.join(', ');
+      const spreadsheetId = (process.env.GOOGLE_SHEET_ID || '').trim();
+      if (!spreadsheetId || !tabName) {
+        lines.push('Chưa cấu hình Google Sheet để ghi tên.');
+        failed = true;
+        continue;
+      }
+      const replacingSomeone = !matched.column.empty && !isChoCell(matched.column.raw);
+      if (replacingSomeone) {
+        pending.push({
+          squad: line.squad,
+          date,
+          shiftKey: matched.column.name,
+          shiftLabel: matched.column.name,
+          caNumber: matched.column.caNumber || 0,
+          subSlot: subSlotFromHeader(matched.column) || undefined,
+          alias: line.squad === 'main' ? config.aliasMain : config.aliasCuli,
+          names: line.names,
+          cleared: line.cleared,
+          previous: matched.column.raw,
+          rowIndex,
+          colIndex: matched.column.colIndex,
+          tabName,
+        });
+        continue;
+      }
+      readyWrites.push({
         squad: line.squad,
         date,
         shiftKey: matched.column.name,
         shiftLabel: matched.column.name,
-        caNumber: matched.column.caNumber || 0,
-        subSlot: subSlotFromHeader(matched.column) || undefined,
-        alias: line.squad === 'main' ? config.aliasMain : config.aliasCuli,
         names: line.names,
         cleared: line.cleared,
-        previous: matched.column.raw,
+        tabName,
         rowIndex,
         colIndex: matched.column.colIndex,
-        tabName,
+        cellValue,
       });
-      continue;
-    }
-    try {
-      await updateSheetCell(spreadsheetId, tabName, rowIndex, matched.column.colIndex, cellValue);
-    } catch (err: unknown) {
-      lines.push(visibleError(err, 'Không ghi được Google Sheet. Thử lại sau.'));
-      failed = true;
-      continue;
     }
 
-    saveExternalDutyReport(
-      {
-        date,
-        squad: line.squad,
-        shiftKey: matched.column.name,
-        shiftLabel: matched.column.name,
-        names: line.names,
-        cleared: line.cleared,
-        rawMessage: text,
-        messageId,
-        senderId,
-      },
-      options.database
-    );
-    touched.add(line.squad);
-    const shown = line.cleared ? 'ô trống' : cellValue;
-    const squadName = squadLabel(line.squad);
-    const sendAt = sendTimeForSquad(line.squad);
-    const dueNow = minutesOf(getVietnamTimeParts(now).timeHM) >= minutesOf(sendAt);
-    lines.push(
-      `Đã xếp ${squadName}, ngày ${date}, ${matched.column.name}: ${shown}. Đã ghi vào Google Sheet.${dueNow ? '' : ` Sẽ gửi lúc ${sendAt}.`}`
-    );
-  }
+    if (readyWrites.length > 0) {
+      const spreadsheetId = (process.env.GOOGLE_SHEET_ID || '').trim();
+      const { succeeded, anyFailed } = await writeCellsGrouped(spreadsheetId, readyWrites, lines);
+      if (anyFailed) failed = true;
+      for (const item of succeeded) {
+        saveExternalDutyReport(
+          {
+            date: item.date,
+            squad: item.squad,
+            shiftKey: item.shiftKey,
+            shiftLabel: item.shiftLabel,
+            names: item.names,
+            cleared: item.cleared,
+            rawMessage: text,
+            messageId,
+            senderId,
+          },
+          options.database
+        );
+        touched.add(item.squad);
+        const shown = item.cleared ? 'ô trống' : item.cellValue;
+        const squadName = squadLabel(item.squad);
+        const sendAt = sendTimeForSquad(item.squad);
+        const dueNow = minutesOf(getVietnamTimeParts(now).timeHM) >= minutesOf(sendAt);
+        lines.push(
+          `Đã xếp ${squadName}, ngày ${item.date}, ${item.shiftLabel}: ${shown}. Đã ghi vào Google Sheet.${dueNow ? '' : ` Sẽ gửi lúc ${sendAt}.`}`
+        );
+      }
+    }
 
   if (pending.length > 0) {
     savePendingChanges(senderId, chatId, pending, options.database);
@@ -315,6 +363,44 @@ export async function handleDoiCommand(
   };
 }
 
+async function writeCellsGrouped<
+  T extends { tabName: string; rowIndex: number; colIndex: number; cellValue: string },
+>(
+  spreadsheetId: string,
+  writes: T[],
+  lines: string[]
+): Promise<{ succeeded: T[]; anyFailed: boolean }> {
+  const byTab = new Map<string, T[]>();
+  for (const w of writes) {
+    const list = byTab.get(w.tabName) || [];
+    list.push(w);
+    byTab.set(w.tabName, list);
+  }
+  const succeeded: T[] = [];
+  let anyFailed = false;
+  for (const batch of byTab.values()) {
+    try {
+      if (batch.length === 1) {
+        const w = batch[0];
+        await updateSheetCell(spreadsheetId, w.tabName, w.rowIndex, w.colIndex, w.cellValue);
+      } else {
+        const updates: SheetCellUpdate[] = batch.map((w) => ({
+          tabName: w.tabName,
+          rowIndex: w.rowIndex,
+          colIndex: w.colIndex,
+          value: w.cellValue,
+        }));
+        await updateSheetCellsBatch(spreadsheetId, updates);
+      }
+      succeeded.push(...batch);
+    } catch (err: unknown) {
+      lines.push(visibleError(err, 'Không ghi được Google Sheet. Thử lại sau.'));
+      anyFailed = true;
+    }
+  }
+  return { succeeded, anyFailed };
+}
+
 async function answerPendingChange(
   answer: 'yes' | 'no',
   senderId: string,
@@ -324,7 +410,7 @@ async function answerPendingChange(
   now: Date,
   options: DoiCommandOptions
 ): Promise<DoiCommandResult> {
-  const pending = getPendingChanges(senderId, chatId, options.database);
+  const pending = getPendingChanges(senderId, chatId, options.database, now.getTime());
   if (pending.length === 0) {
     return { handled: false, success: false };
   }
@@ -340,6 +426,7 @@ async function answerPendingChange(
   const failedItems: PendingChange[] = [];
   let failed = false;
   const spreadsheetId = (process.env.GOOGLE_SHEET_ID || '').trim();
+  const rowCache = new Map<string, { rowIndex: number; columns: ShiftColumn[]; tabName: string }>();
   for (const item of pending) {
     const cellValue = item.cleared ? '' : item.names.join(', ');
     if (!spreadsheetId) {
@@ -348,7 +435,7 @@ async function answerPendingChange(
       failed = true;
       continue;
     }
-    const located = await locatePendingCell(item, options);
+    const located = await locatePendingCell(item, options, rowCache);
     if (!located.ok) {
       lines.push(located.message);
       failedItems.push(item);
@@ -396,8 +483,6 @@ async function sendTouchedSquads(
 ): Promise<string[]> {
   const sentScheduleKeys: string[] = [];
   if (options.skipSend || touched.size === 0) return sentScheduleKeys;
-  const { sendSchedule } = await import('../core/sendSchedule');
-  const { hasSentToday } = await import('../store');
   for (const squad of touched) {
     const date = dutyDateForSquad(squad, now);
     const scheduleKey = squad === 'main' ? 'main_duty' : 'culi_duty';
@@ -423,7 +508,7 @@ async function sendTouchedSquads(
 
 async function replyTo(zalo: ZaloClient | undefined, chatId: string, text: string): Promise<void> {
   if (!chatId || !text) return;
-  const client = zalo || new ZaloClient();
+  const client = zalo || getSharedZaloClient();
   try {
     await client.sendMessage(chatId, text);
   } catch (err: unknown) {
@@ -506,11 +591,35 @@ export async function buildPartnerNotice(
   let culiMissing = false;
   let culiUnreadable = false;
 
-  for (const squad of ['main', 'culi'] as const) {
+  const squads = ['main', 'culi'] as const;
+  const rowResults = await Promise.all(
+    squads.map(async (squad) => {
+      try {
+        const rows = options.rowsBySquad?.[squad] || (await loadRows(squad, options));
+        return { ok: true as const, rows };
+      } catch (err: unknown) {
+        return { ok: false as const, err };
+      }
+    })
+  );
+
+  for (let i = 0; i < squads.length; i++) {
+    const squad = squads[i];
     const date = squad === 'main' ? gateDate : culiDate;
     const alias = squad === 'main' ? config.aliasMain : config.aliasCuli;
+    const loaded = rowResults[i];
+    if (!loaded.ok) {
+      const detail = loaded.err instanceof Error ? loaded.err.message : String(loaded.err);
+      console.error(`[ExternalDuty] Không đọc được lịch ${squadLabel(squad)}:`, detail);
+      const unit = squad === 'main' ? 'tiểu đội 2' : 'tiểu đội culi';
+      parts.push({ line: `Không đọc được lịch ${unit}.`, ranges: [] });
+      if (squad === 'culi') culiUnreadable = true;
+      if (squad === 'main') gateMissing = true;
+      else culiMissing = true;
+      continue;
+    }
     try {
-      const rows = options.rowsBySquad?.[squad] || (await loadRows(squad, options));
+      const rows = loaded.rows;
       const scheduleKey = squad === 'main' ? 'main_duty' : 'culi_duty';
       const style = getEffectiveScheduleConfig(scheduleKey).squad?.header_style || (squad === 'main' ? 'two_row_merged' : 'single_row');
       const read = readShiftColumns(rows, style, date);
