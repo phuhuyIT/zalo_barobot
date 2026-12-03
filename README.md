@@ -98,21 +98,27 @@ zalo_barobot/
 ├── public/
 │   └── index.html           # Web UI Dashboard (HTML + Tailwind CSS + Alpine.js)
 ├── scripts/
+├── scripts/
+│   ├── getChatId.ts         # Script lấy Chat ID người dùng/nhóm (npm run get-chat-id)
 │   ├── setWebhook.ts        # Script đăng ký Webhook với Zalo
-│   └── deleteWebhook.ts     # Script hủy Webhook để chuyển sang Polling
+│   ├── deleteWebhook.ts     # Script hủy Webhook để chuyển sang Polling
+│   └── resetPatrol.ts       # Script đặt lại trạng thái đi tuần để test
 ├── src/
 │   ├── channels/            # Tầng giao tiếp: Web UI, Webhook, Scheduler, Auth
 │   ├── config/              # Nạp và quản lý cấu hình schedules.yaml
 │   ├── core/                # sendSchedule central engine & ZaloClient
+│   ├── externalDuty/        # Phân công trực liên tiểu đội qua lệnh chat & Sheet
 │   ├── formatters/          # Định dạng tin nhắn tiếng Việt
-│   ├── sheets/              # Đọc Google Sheets và bộ phân tích bảng
+│   ├── patrol/              # Thu và tổng hợp lịch đi tuần 2 trụ sở
+│   ├── sheets/              # Đọc/ghi Google Sheets và bộ phân tích bảng
 │   ├── store/               # Lưu trữ SQLite (better-sqlite3)
+│   ├── taskproof/           # Thu & đối chiếu minh chứng ảnh (worker ZCA + CV/Gemini)
 │   ├── types/               # TypeScript interfaces
-│   └── index.ts             # Điểm khởi động chính của ứng dụng
-├── tests/                   # 39 bài kiểm thử tự động (Vitest)
+│   ├── index.ts             # Điểm khởi động Official Bot + Web Dashboard
+│   └── supervisor.ts        # Tiến trình giám sát chạy cả bot chính và taskproof worker
+├── tests/                   # Bộ kiểm thử tự động (Vitest, 400+ tests)
 ├── .env.example             # Mẫu biến môi trường
-├── Dockerfile               # Dockerfile triển khai Node.js process duy nhất
-└── getChatID.js             # Tiện ích lấy Chat ID người dùng/nhóm qua Polling
+└── Dockerfile               # Multi-stage Dockerfile cho Node.js và Python CV matcher
 ```
 
 ---
@@ -165,7 +171,7 @@ Hệ thống cần quyền đọc bảng tính Google Sheets thông qua **Google
 2. Vào tab **Keys** $\rightarrow$ Bấm **Add Key** $\rightarrow$ Chọn **Create new key**.
 3. Chọn loại **JSON** $\rightarrow$ Bấm **Create**. Trình duyệt sẽ tải về một file `.json`.
 4. Đổi tên file vừa tải về thành `service-account.json` và lưu vào thư mục gốc của dự án:
-   `/workspaces/zalo_barobot/service-account.json`
+   `./service-account.json`
 
 ### Bước 3: Lấy Google Sheet ID và cấp quyền sửa
 1. Mở file Google Sheet lịch trực trên trình duyệt, URL có dạng:
@@ -186,12 +192,12 @@ Hệ thống cần quyền đọc bảng tính Google Sheets thông qua **Google
 
 ## 5. Hướng dẫn lấy Chat ID cá nhân và nhóm Zalo
 
-File [`getChatID.js`](file:///workspaces/zalo_barobot/getChatID.js) sử dụng cơ chế Polling để in ra ID của bất kỳ người dùng hay nhóm chat nào gửi tin nhắn tới bot.
+Script [`scripts/getChatId.ts`](./scripts/getChatId.ts) sử dụng cơ chế Polling để in ra ID của bất kỳ người dùng hay nhóm chat nào gửi tin nhắn tới bot.
 
 1. Đảm bảo bot chưa bật Webhook (nếu đã bật, chạy lệnh `npm run delete-webhook` trước).
 2. Chạy script:
    ```bash
-   node getChatID.js
+   npm run get-chat-id
    ```
 3. **Lấy Chat ID cá nhân của Admin**:
    - Mở Zalo, nhắn bất kỳ tin nhắn nào vào khung chat riêng 1-1 với Bot.
@@ -200,14 +206,14 @@ File [`getChatID.js`](file:///workspaces/zalo_barobot/getChatID.js) sử dụng 
    - Thêm Bot vào nhóm Zalo nhận lịch.
    - Gửi một tin nhắn bất kỳ vào nhóm.
    - Terminal sẽ in ra Chat ID của nhóm đó.
-5. Sao chép các Chat ID trên vào file [`.env`](file:///workspaces/zalo_barobot/.env):
+5. Sao chép các Chat ID trên vào file [`.env`](./.env):
    ```env
    ADMIN_CHAT_ID=chat_id_cua_admin
    SQUAD_MAIN_CHAT_ID=chat_id_nhom_tieu_doi_2
    SQUAD_CULI_CHAT_ID=chat_id_nhom_tieu_doi_culi
    PLATOON_LEADER_CHAT_ID=chat_id_trung_doi_truong
    ```
-6. Bấm `Ctrl + C` trên terminal để dừng script `getChatID.js`.
+6. Bấm `Ctrl + C` trên terminal để dừng script `npm run get-chat-id`.
 
 ---
 
@@ -231,7 +237,7 @@ npm run set-webhook https://<url-cua-ban>/webhook/zalo
 ```
 *(Script sẽ tự động đọc `ZALO_BOT_TOKEN` và `ZALO_WEBHOOK_SECRET` trong `.env` để chứng thực).*
 
-### 6.3. Hủy Webhook (khi cần quay lại dùng `getChatID.js`)
+### 6.3. Hủy Webhook (khi cần quay lại dùng `npm run get-chat-id`)
 ```bash
 npm run delete-webhook
 ```
@@ -284,7 +290,7 @@ Giao diện cấu hình runtime được thiết kế phân tầng trực quan v
 
 ## 8. Hướng dẫn thêm Tiểu đội / Lịch trực mới (Mở rộng bằng Cấu hình)
 
-Hệ thống tuân thủ **Quy tắc #11 & Tính năng F8**: Không dùng enum fix cứng, mọi mở rộng đều thực hiện thông qua file [`config/schedules.yaml`](file:///workspaces/zalo_barobot/config/schedules.yaml) mà không cần viết lại mã nguồn.
+Hệ thống tuân thủ **Quy tắc #11 & Tính năng F8**: Không dùng enum fix cứng, mọi mở rộng đều thực hiện thông qua file [`config/schedules.yaml`](./config/schedules.yaml) mà không cần viết lại mã nguồn.
 
 ### Ví dụ cụ thể: Thêm "Tiểu đội 3"
 Giả sử bạn cần thêm Tiểu đội 3 có lịch trực cổng ở tab `"Lịch trực Tiểu đội 3"`, tự động gửi lúc `06:00` sáng cho nhóm Zalo mới:

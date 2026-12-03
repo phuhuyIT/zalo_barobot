@@ -12,3 +12,11 @@ tests
 service-account*.json
 logs*.json
 coverage
+demo/match-pipeline/.venv
+**/.venv
+tools
+docs
+scripts
+.agents
+.grok
+*.md

@@ -1,9 +1,8 @@
-# --- Build Stage ---
+# --- Stage 1: TypeScript build ---
 FROM node:22-slim AS builder
 
 WORKDIR /app
 
-# Install build dependencies for native modules (better-sqlite3)
 RUN apt-get update && apt-get install -y python3 make g++ && rm -rf /var/lib/apt/lists/*
 
 COPY package*.json ./
@@ -13,24 +12,39 @@ COPY tsconfig.json ./
 COPY src/ ./src/
 RUN npm run build
 
-# --- Production Stage ---
-FROM node:22-slim AS runner
+# --- Stage 2: Production Node dependencies (compiles better-sqlite3, then discards build tools) ---
+FROM node:22-slim AS prod-deps
 
 WORKDIR /app
 
-# python3-venv hosts the SIFT matcher. libglib/libgomp are for opencv-python-headless.
-RUN apt-get update && apt-get install -y python3 python3-venv python3-pip make g++ libglib2.0-0 libgomp1 tzdata && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y python3 make g++ && rm -rf /var/lib/apt/lists/*
+
+COPY package*.json ./
+RUN npm ci --omit=dev && npm cache clean --force
+
+# --- Stage 3: Python CV matcher venv ---
+FROM node:22-slim AS python-builder
+
+RUN apt-get update && apt-get install -y python3 python3-venv python3-pip && rm -rf /var/lib/apt/lists/*
 COPY demo/match-pipeline/requirements.txt /tmp/match-requirements.txt
 RUN python3 -m venv /opt/match \
   && /opt/match/bin/pip install --no-cache-dir -r /tmp/match-requirements.txt \
   && rm /tmp/match-requirements.txt
+
+# --- Stage 4: Slim Production Runtime (no compiler toolchain or pip) ---
+FROM node:22-slim AS runner
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends python3 libglib2.0-0 libgomp1 tzdata && rm -rf /var/lib/apt/lists/*
+
+COPY --from=python-builder /opt/match /opt/match
 COPY demo/match-pipeline/pipeline.py demo/match-pipeline/score_cli.py /app/demo/match-pipeline/
 ENV IMAGE_MATCH_PYTHON=/opt/match/bin/python
 ENV IMAGE_MATCH_SCRIPT=/app/demo/match-pipeline/score_cli.py
 
 COPY package*.json ./
-RUN npm ci --omit=dev && npm cache clean --force
-
+COPY --from=prod-deps --chown=node:node /app/node_modules ./node_modules
 COPY --from=builder --chown=node:node /app/dist ./dist
 COPY --chown=node:node config/ ./config/
 COPY --chown=node:node public/ ./public/

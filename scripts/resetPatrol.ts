@@ -14,7 +14,7 @@
 
 import 'dotenv/config';
 import { getDatabase } from '../src/store';
-import { resetPatrolDailyStatus, getPatrolSiteConfigs } from '../src/patrol';
+import { resetPatrolDailyStatus } from '../src/patrol';
 import { getVietnamTimeParts } from '../src/sheets/dateUtils';
 
 function parseArgs() {

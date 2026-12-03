@@ -12,7 +12,9 @@ export default tseslint.config(
       'data/**',
       '*.js',
       'scripts/**',
-      'zalo-image-test/**',
+      'tools/**',
+      '.agents/**',
+      '**/.venv/**',
     ],
   },
   {
