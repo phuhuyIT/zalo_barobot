@@ -1,12 +1,9 @@
 /**
  * zaloClient.ts
  *
- * Client gọi trực tiếp REST API của Zalo Bot Platform (https://bot-api.zapps.me).
- * Tuân thủ quy tắc #12: Chỉ nhận văn bản đã format, không chứa logic format dữ liệu.
- * Tuân thủ mục 5.3: deleteMessage là best-effort, không throw exception làm gián đoạn luồng gửi.
+ * Client gọi trực tiếp REST API của Zalo Bot Platform (https://bot-api.zapps.me)
+ * bằng native fetch của Node 22 (không phụ thuộc axios).
  */
-
-import axios, { AxiosInstance, isAxiosError } from 'axios';
 
 export interface SendMessageResult {
   messageId: string;
@@ -25,22 +22,50 @@ export interface SendPhotoResult {
   raw: Record<string, unknown>;
 }
 
+const ZALO_TIMEOUT_MS = 15_000;
+
 export class ZaloClient {
   private token: string;
   private baseUrl: string;
-  private client: AxiosInstance;
 
   constructor(token?: string, baseUrl?: string) {
     this.token = (token || process.env.ZALO_BOT_TOKEN || '').trim();
     this.baseUrl = (baseUrl || process.env.ZALO_BASE_URL || 'https://bot-api.zapps.me').replace(/\/$/, '');
+  }
 
-    this.client = axios.create({
-      baseURL: `${this.baseUrl}/bot${this.token}`,
-      timeout: 15000,
-      headers: {
-        'Content-Type': 'application/json',
-      },
+  private endpoint(path: string): string {
+    return `${this.baseUrl}/bot${this.token}${path}`;
+  }
+
+  private async requestJson(
+    path: string,
+    init: { method: 'GET' | 'POST'; body?: Record<string, unknown> }
+  ): Promise<Record<string, unknown>> {
+    const res = await fetch(this.endpoint(path), {
+      method: init.method,
+      headers: { 'Content-Type': 'application/json' },
+      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      signal: AbortSignal.timeout(ZALO_TIMEOUT_MS),
     });
+    let data: Record<string, unknown> = {};
+    try {
+      const parsed = (await res.json()) as unknown;
+      if (parsed && typeof parsed === 'object') data = parsed as Record<string, unknown>;
+    } catch {
+      // non-JSON body
+    }
+    if (!res.ok) {
+      const desc = typeof data.description === 'string' && data.description ? data.description : `HTTP ${res.status}`;
+      throw new Error(desc);
+    }
+    return data;
+  }
+
+  private extractMessageId(data: Record<string, unknown>): string {
+    const result = data.result as Record<string, unknown> | undefined;
+    if (result?.message_id !== undefined) return String(result.message_id);
+    if (data.message_id !== undefined) return String(data.message_id);
+    return `msg_${Date.now()}`;
   }
 
   /**
@@ -56,37 +81,28 @@ export class ZaloClient {
     }
 
     try {
-      const response = await this.client.post('/sendMessage', {
-        chat_id: chatId,
-        text: text,
-        ...(options?.textStyles && options.textStyles.length > 0
-          ? { text_styles: options.textStyles }
-          : {}),
+      const data = await this.requestJson('/sendMessage', {
+        method: 'POST',
+        body: {
+          chat_id: chatId,
+          text,
+          ...(options?.textStyles && options.textStyles.length > 0
+            ? { text_styles: options.textStyles }
+            : {}),
+        },
       });
 
-      const data = response.data;
-      if (!data || data.ok === false) {
-        throw new Error(data?.description || `Gửi tin nhắn thất bại: mã lỗi ${data?.error_code}`);
+      if (data.ok === false) {
+        throw new Error(
+          typeof data.description === 'string' && data.description
+            ? data.description
+            : `Gửi tin nhắn thất bại: mã lỗi ${String(data.error_code ?? '')}`
+        );
       }
 
-      // message_id có thể nằm ở result.message_id hoặc data.message_id
-      const messageId =
-        data.result?.message_id !== undefined
-          ? String(data.result.message_id)
-          : data.message_id !== undefined
-          ? String(data.message_id)
-          : `msg_${Date.now()}`;
-
-      return {
-        messageId,
-        raw: data,
-      };
+      return { messageId: this.extractMessageId(data), raw: data };
     } catch (error: unknown) {
-      const errMsg = isAxiosError(error)
-        ? error.response?.data?.description || error.message
-        : error instanceof Error
-        ? error.message
-        : String(error);
+      const errMsg = error instanceof Error ? error.message : String(error);
       throw new Error(`Lỗi gửi tin nhắn Zalo tới chat_id ${chatId}: ${errMsg}`, { cause: error });
     }
   }
@@ -110,26 +126,18 @@ export class ZaloClient {
       };
       if (caption) payload.caption = caption;
 
-      const response = await this.client.post('/sendPhoto', payload);
-      const data = response.data;
-      if (!data || data.ok === false) {
-        throw new Error(data?.description || `Gửi ảnh thất bại: mã lỗi ${data?.error_code}`);
+      const data = await this.requestJson('/sendPhoto', { method: 'POST', body: payload });
+      if (data.ok === false) {
+        throw new Error(
+          typeof data.description === 'string' && data.description
+            ? data.description
+            : `Gửi ảnh thất bại: mã lỗi ${String(data.error_code ?? '')}`
+        );
       }
 
-      const messageId =
-        data.result?.message_id !== undefined
-          ? String(data.result.message_id)
-          : data.message_id !== undefined
-            ? String(data.message_id)
-            : `msg_${Date.now()}`;
-
-      return { messageId, raw: data };
+      return { messageId: this.extractMessageId(data), raw: data };
     } catch (error: unknown) {
-      const errMsg = isAxiosError(error)
-        ? error.response?.data?.description || error.message
-        : error instanceof Error
-          ? error.message
-          : String(error);
+      const errMsg = error instanceof Error ? error.message : String(error);
       throw new Error(`Lỗi gửi ảnh Zalo tới chat_id ${chatId}: ${errMsg}`, { cause: error });
     }
   }
@@ -143,25 +151,19 @@ export class ZaloClient {
     if (!this.token || !messageId) return false;
 
     try {
-      const response = await this.client.post('/deleteMessage', {
-        chat_id: chatId,
-        message_id: messageId,
+      const data = await this.requestJson('/deleteMessage', {
+        method: 'POST',
+        body: { chat_id: chatId, message_id: messageId },
       });
 
-      const data = response.data;
-      if (data && data.ok) {
+      if (data.ok) {
         return true;
       }
 
       console.warn(`[ZaloClient] deleteMessage không thành công (chat_id: ${chatId}, msg: ${messageId}):`, data);
       return false;
     } catch (error: unknown) {
-      // Ghi warning và tiếp tục, không ngắt luồng
-      const errMsg = isAxiosError(error)
-        ? error.response?.data?.description || error.message
-        : error instanceof Error
-        ? error.message
-        : String(error);
+      const errMsg = error instanceof Error ? error.message : String(error);
       console.warn(
         `[ZaloClient] Lỗi khi gọi deleteMessage (chat_id: ${chatId}, msg: ${messageId}): ${errMsg}`
       );
@@ -182,8 +184,7 @@ export class ZaloClient {
       payload.secret_token = secretToken;
     }
 
-    const response = await this.client.post('/setWebhook', payload);
-    return response.data as Record<string, unknown>;
+    return this.requestJson('/setWebhook', { method: 'POST', body: payload });
   }
 
   /**
@@ -194,7 +195,19 @@ export class ZaloClient {
       throw new Error('ZALO_BOT_TOKEN chưa được cấu hình.');
     }
 
-    const response = await this.client.get('/getMe');
-    return response.data as Record<string, unknown>;
+    return this.requestJson('/getMe', { method: 'GET' });
   }
+}
+
+let sharedClient: ZaloClient | null = null;
+let sharedClientKey = '';
+
+/** Dùng chung một ZaloClient theo token/baseUrl hiện tại để tránh khởi tạo lặp. */
+export function getSharedZaloClient(): ZaloClient {
+  const key = `${(process.env.ZALO_BOT_TOKEN || '').trim()}|${(process.env.ZALO_BASE_URL || '').trim()}`;
+  if (!sharedClient || sharedClientKey !== key) {
+    sharedClient = new ZaloClient();
+    sharedClientKey = key;
+  }
+  return sharedClient;
 }

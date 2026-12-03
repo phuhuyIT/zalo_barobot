@@ -6,8 +6,7 @@
  */
 
 import dotenv from 'dotenv';
-import axios from 'axios';
-import { ZaloClient } from '../src/core/zaloClient';
+import { getSharedZaloClient } from '../src/core/zaloClient';
 
 dotenv.config();
 
@@ -18,7 +17,7 @@ if (!token) {
 }
 
 const baseUrl = (process.env.ZALO_BASE_URL || 'https://bot-api.zapps.me').replace(/\/$/, '');
-const zalo = new ZaloClient(token, baseUrl);
+const zalo = getSharedZaloClient();
 
 console.log('============================================================');
 console.log('🚀 Đang khởi động bot ở chế độ Polling để lấy Chat ID...');
@@ -32,22 +31,23 @@ let isRunning = true;
 async function pollUpdates() {
   while (isRunning) {
     try {
-      const response = await axios.get(`${baseUrl}/bot${token}/getUpdates`, {
-        params: {
-          offset: lastUpdateId + 1,
-          timeout: 20,
-        },
-        timeout: 25000,
-      });
+      const url = new URL(`${baseUrl}/bot${token}/getUpdates`);
+      url.searchParams.set('offset', String(lastUpdateId + 1));
+      url.searchParams.set('timeout', '20');
 
-      const data = response.data;
+      const res = await fetch(url, { signal: AbortSignal.timeout(25_000) });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const data = (await res.json()) as { ok?: boolean; result?: Array<Record<string, any>> };
+
       if (data && data.ok && Array.isArray(data.result)) {
         for (const update of data.result) {
           if (update.update_id) {
             lastUpdateId = Math.max(lastUpdateId, Number(update.update_id));
           }
 
-          const message = update.message || update;
+          const message = (update.message || update) as Record<string, any>;
           const chatId = String(message.chat?.id || message.chat_id || message.from?.id || '').trim();
           const chatName = message.chat?.title || message.chat?.name || message.from?.name || 'Tin nhắn riêng';
           const text = message.text || '';
@@ -74,7 +74,7 @@ async function pollUpdates() {
       }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
-      // Gặp lỗi kết nối/timeout thì chờ 3s rồi thử lại
+      console.warn('[getChatId] Lỗi polling, thử lại sau 3s:', msg);
       await new Promise((resolve) => setTimeout(resolve, 3000));
     }
   }

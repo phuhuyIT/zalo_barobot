@@ -2,19 +2,18 @@
  * scheduler.ts
  *
  * Tầng Scheduler quản lý tự động gửi lịch (F1) và nhắc nhở Admin (F6).
- * Sử dụng node-cron để lên lịch linh hoạt.
+ * Lên lịch bằng timer căn theo đầu mỗi phút.
  * Hỗ trợ:
  * - refreshSchedules(): Hủy và đăng ký lại jobs ngay tại runtime khi Admin đổi cấu hình (F9).
  * - Nhắc nhở trước giờ gửi (Heads-up) và cảnh báo sau giờ gửi nếu chưa gửi (F6).
  * - Endpoint /internal/run-due-jobs làm lớp bảo vệ thứ 2 cho Railway Cron Job (Mục 6.3).
  */
 
-import cron, { ScheduledTask } from 'node-cron';
 import { Router, Request, Response } from 'express';
 import { getConfig, getRecipientChatId } from '../config';
 import { getEffectiveScheduleConfig, sendSchedule } from '../core';
 import { getDatabase, hasSentToday, saveLastMessage } from '../store';
-import { ZaloClient } from '../core/zaloClient';
+import { getSharedZaloClient } from '../core/zaloClient';
 import { formatDateDMY, resolveLookupDate, getVietnamTimeParts } from '../sheets/dateUtils';
 import { runPatrolReminders } from '../patrol';
 import { runExternalDutyReminders } from '../externalDuty';
@@ -27,8 +26,9 @@ import { pruneTaskproofEphemeral } from '../taskproof/records/store';
 
 export const schedulerRouter = Router();
 
-// Lưu trữ các cron task đang chạy để có thể cancel / refresh
-const activeCronTasks: ScheduledTask[] = [];
+// Timer căn theo đầu mỗi phút thay cho node-cron
+let schedulerTimer: NodeJS.Timeout | null = null;
+let schedulerStopped = true;
 
 /** Cửa sổ bắt kịp (phút) khi cron Railway trễ hơn mốc HH:MM. */
 export const AUTO_SEND_CATCHUP_MINUTES = 10;
@@ -136,7 +136,7 @@ async function runDueJobsOnce(now: Date): Promise<{
 
   const vn = getVietnamTimeParts(now);
   const adminChatId = getRecipientChatId('admin', config);
-  const zalo = new ZaloClient();
+  const zalo = getSharedZaloClient();
 
   // 1. Kiểm tra các schedule tự động (F1)
   for (const s of config.schedules) {
@@ -296,7 +296,9 @@ async function runDueJobsOnce(now: Date): Promise<{
 
   // 5. T6 báo cáo: completed AND reported_at IS NULL — ảnh vào chat 1-1 admin
   try {
-    const reports: TaskReportResult[] = await reportUnreportedCompletedTasks(getDatabase());
+    const reports: TaskReportResult[] = await reportUnreportedCompletedTasks(getDatabase(), {
+      maxDurationMs: 40_000,
+    });
     for (const row of reports) {
       if (row.error === 'already_reported') continue;
       if (row.reported) {
@@ -347,27 +349,37 @@ export function startScheduler(): void {
     }
   }
 
-  // Chạy mỗi phút 1 lần ('* * * * *')
-  const task = cron.schedule('* * * * *', async () => {
-    try {
-      await runDueJobs(new Date());
-    } catch (err: any) {
-      console.error('[Scheduler] ❌ Lỗi thực thi runDueJobs:', err.message);
-    }
-  });
-
-  activeCronTasks.push(task);
+  schedulerStopped = false;
+  scheduleNextTick();
   console.log('[Scheduler] ✅ Scheduler đã sẵn sàng chạy ngầm mỗi phút.');
 }
 
+function scheduleNextTick(): void {
+  if (schedulerStopped) return;
+  const delay = Math.max(250, 60_000 - (Date.now() % 60_000));
+  schedulerTimer = setTimeout(() => {
+    schedulerTimer = null;
+    if (schedulerStopped) return;
+    void runDueJobs(new Date())
+      .catch((err: unknown) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[Scheduler] ❌ Lỗi thực thi runDueJobs:', msg);
+      })
+      .finally(() => {
+        scheduleNextTick();
+      });
+  }, delay);
+}
+
 /**
- * Dừng tất cả các cron tasks đang chạy.
+ * Dừng timer scheduler đang chạy.
  */
 export function stopScheduler(): void {
-  for (const t of activeCronTasks) {
-    t.stop();
+  schedulerStopped = true;
+  if (schedulerTimer) {
+    clearTimeout(schedulerTimer);
+    schedulerTimer = null;
   }
-  activeCronTasks.length = 0;
 }
 
 /**

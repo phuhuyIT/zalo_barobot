@@ -1,34 +1,30 @@
 /**
  * sheetsClient.ts
  *
- * Client kết nối Google Sheets API. Đọc và ghi một ô khi lệnh doi đổi người trực.
+ * Client kết nối Google Sheets REST API v4 bằng google-auth-library + fetch
+ * (không dùng gói googleapis nặng). Đọc và ghi ô khi lệnh doi đổi người trực.
  * Hỗ trợ credentials qua file JSON (GOOGLE_APPLICATION_CREDENTIALS)
  * hoặc qua chuỗi JSON trong biến môi trường (GOOGLE_SERVICE_ACCOUNT_JSON).
  */
 
-import { google, sheets_v4 } from 'googleapis';
+import { GoogleAuth } from 'google-auth-library';
 import fs from 'fs';
 import path from 'path';
 
-let cachedSheetsClient: sheets_v4.Sheets | null = null;
+let cachedAuth: GoogleAuth | null = null;
 
 /** Đọc và ghi. Quyền Viewer trên spreadsheet không đủ cho lệnh doi. */
 const SHEETS_SCOPE = 'https://www.googleapis.com/auth/spreadsheets';
+const SHEETS_API = 'https://sheets.googleapis.com/v4/spreadsheets';
+const SHEETS_TIMEOUT_MS = 15_000;
 
-export function getSheetsClient(): sheets_v4.Sheets {
-  if (cachedSheetsClient) {
-    return cachedSheetsClient;
-  }
-
-  let auth: InstanceType<typeof google.auth.GoogleAuth>;
+function getAuth(): GoogleAuth {
+  if (cachedAuth) return cachedAuth;
 
   if (process.env.GOOGLE_SERVICE_ACCOUNT_JSON) {
     try {
       const credentials = JSON.parse(process.env.GOOGLE_SERVICE_ACCOUNT_JSON);
-      auth = new google.auth.GoogleAuth({
-        credentials,
-        scopes: [SHEETS_SCOPE],
-      });
+      cachedAuth = new GoogleAuth({ credentials, scopes: [SHEETS_SCOPE] });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       throw new Error(`Lỗi parse GOOGLE_SERVICE_ACCOUNT_JSON: ${msg}`, { cause: err });
@@ -38,19 +34,40 @@ export function getSheetsClient(): sheets_v4.Sheets {
     if (!fs.existsSync(credPath)) {
       throw new Error(`File Google Service Account không tồn tại tại: ${credPath}`);
     }
-    auth = new google.auth.GoogleAuth({
-      keyFile: credPath,
-      scopes: [SHEETS_SCOPE],
-    });
+    cachedAuth = new GoogleAuth({ keyFile: credPath, scopes: [SHEETS_SCOPE] });
   } else {
     // Dự phòng mặc định của Google Cloud SDK
-    auth = new google.auth.GoogleAuth({
-      scopes: [SHEETS_SCOPE],
-    });
+    cachedAuth = new GoogleAuth({ scopes: [SHEETS_SCOPE] });
   }
+  return cachedAuth;
+}
 
-  cachedSheetsClient = google.sheets({ version: 'v4', auth });
-  return cachedSheetsClient;
+async function authHeaders(): Promise<Record<string, string>> {
+  const client = await getAuth().getClient();
+  const { token } = await client.getAccessToken();
+  if (!token) throw new Error('Không lấy được access token Google Sheets.');
+  return { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+}
+
+interface GoogleApiError {
+  code: number;
+  status: number;
+  message: string;
+}
+
+async function toApiError(res: Response): Promise<GoogleApiError> {
+  let message = `HTTP ${res.status}`;
+  try {
+    const body = (await res.json()) as { error?: { message?: string } };
+    if (body?.error?.message) message = body.error.message;
+  } catch {
+    // body không phải JSON
+  }
+  return { code: res.status, status: res.status, message };
+}
+
+function quoteTab(tabName: string): string {
+  return `'${tabName.replace(/'/g, "''")}'`;
 }
 
 /**
@@ -61,16 +78,17 @@ export async function readSheetTab(
   spreadsheetId: string,
   tabName: string
 ): Promise<unknown[][]> {
-  const sheets = getSheetsClient();
-
   try {
-    const res = await sheets.spreadsheets.values.get({
-      spreadsheetId,
-      range: `'${tabName}'`,
-      valueRenderOption: 'FORMATTED_VALUE',
+    const url =
+      `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/` +
+      `${encodeURIComponent(quoteTab(tabName))}?valueRenderOption=FORMATTED_VALUE`;
+    const res = await fetch(url, {
+      headers: await authHeaders(),
+      signal: AbortSignal.timeout(SHEETS_TIMEOUT_MS),
     });
-
-    return (res.data.values as unknown[][]) || [];
+    if (!res.ok) throw await toApiError(res);
+    const data = (await res.json()) as { values?: unknown[][] };
+    return data.values || [];
   } catch (error: unknown) {
     const errObj = error as { code?: number; message?: string } | undefined;
     if (errObj?.code === 404 || errObj?.message?.includes('Unable to parse range')) {
@@ -78,7 +96,7 @@ export async function readSheetTab(
         cause: error,
       });
     }
-    const msg = error instanceof Error ? error.message : String(error);
+    const msg = error instanceof Error ? error.message : errObj?.message || String(error);
     throw new Error(`Lỗi khi đọc Google Sheet tab '${tabName}': ${msg}`, { cause: error });
   }
 }
@@ -107,7 +125,7 @@ export function toSheetWriteError(error: unknown, tabName: string, a1: string): 
       { cause: error }
     );
   }
-  const msg = error instanceof Error ? error.message : String(error);
+  const msg = error instanceof Error ? error.message : errObj?.message || String(error);
   console.error(`[Sheets] Ghi ô ${a1} trên tab '${tabName}' thất bại:`, msg);
   return new Error(SHEET_WRITE_FAILED, { cause: error });
 }
@@ -123,18 +141,59 @@ export async function updateSheetCell(
   colIndex: number,
   value: string
 ): Promise<void> {
-  const sheets = getSheetsClient();
   const a1 = `${columnIndexToA1(colIndex)}${rowIndex + 1}`;
-  const safeTab = tabName.replace(/'/g, "''");
-  const range = `'${safeTab}'!${a1}`;
+  const range = `${quoteTab(tabName)}!${a1}`;
   try {
-    await sheets.spreadsheets.values.update({
-      spreadsheetId,
-      range,
-      valueInputOption: 'RAW',
-      requestBody: { values: [[value]] },
+    const url =
+      `${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values/` +
+      `${encodeURIComponent(range)}?valueInputOption=RAW`;
+    const res = await fetch(url, {
+      method: 'PUT',
+      headers: await authHeaders(),
+      body: JSON.stringify({ values: [[value]] }),
+      signal: AbortSignal.timeout(SHEETS_TIMEOUT_MS),
     });
+    if (!res.ok) throw await toApiError(res);
   } catch (error: unknown) {
     throw toSheetWriteError(error, tabName, a1);
+  }
+}
+
+export interface SheetCellUpdate {
+  tabName: string;
+  rowIndex: number;
+  colIndex: number;
+  value: string;
+}
+
+/** Ghi nhiều ô bằng một request values:batchUpdate. Một ô thì dùng updateSheetCell. */
+export async function updateSheetCellsBatch(
+  spreadsheetId: string,
+  updates: SheetCellUpdate[]
+): Promise<void> {
+  if (updates.length === 0) return;
+  if (updates.length === 1) {
+    const u = updates[0];
+    await updateSheetCell(spreadsheetId, u.tabName, u.rowIndex, u.colIndex, u.value);
+    return;
+  }
+  const first = updates[0];
+  const firstA1 = `${columnIndexToA1(first.colIndex)}${first.rowIndex + 1}`;
+  try {
+    const res = await fetch(`${SHEETS_API}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`, {
+      method: 'POST',
+      headers: await authHeaders(),
+      body: JSON.stringify({
+        valueInputOption: 'RAW',
+        data: updates.map((u) => ({
+          range: `${quoteTab(u.tabName)}!${columnIndexToA1(u.colIndex)}${u.rowIndex + 1}`,
+          values: [[u.value]],
+        })),
+      }),
+      signal: AbortSignal.timeout(SHEETS_TIMEOUT_MS),
+    });
+    if (!res.ok) throw await toApiError(res);
+  } catch (error: unknown) {
+    throw toSheetWriteError(error, first.tabName, firstA1);
   }
 }
