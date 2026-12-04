@@ -84,6 +84,20 @@ export function countLinkedOpenTasks(db: Database.Database): number {
   }
 }
 
+export function countLinkedOpenSiftTasks(db: Database.Database): number {
+  try {
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM tasks
+         WHERE status IN ('collecting', 'overdue') AND zca_group_id IS NOT NULL AND engine = 'sift'`
+      )
+      .get() as { n: number };
+    return Number(row?.n || 0);
+  } catch {
+    return 0;
+  }
+}
+
 export function markOverdueTasks(db: Database.Database, now: number): number {
   const result = db
     .prepare(
@@ -147,8 +161,12 @@ export function countDistinctSubmitters(db: Database.Database, taskId: string): 
  * overdue không đóng task — chỉ quota /dong /huy /stale mới đóng.
  * Không xóa proofs ở đây (báo cáo T6 xóa sau reported_at).
  */
-function countMembersTowardQuota(db: Database.Database, taskId: string): number {
-  if (getTaskproofSetting('taskproof_engine', db) !== 'hybrid') {
+function countMembersTowardQuota(
+  db: Database.Database,
+  taskId: string,
+  engine: string
+): number {
+  if (engine !== 'hybrid') {
     return countDistinctSubmitters(db, taskId);
   }
   const row = db
@@ -161,11 +179,11 @@ function countMembersTowardQuota(db: Database.Database, taskId: string): number 
 
 export function closeTaskIfQuotaReached(db: Database.Database, taskId: string): boolean {
   const task = db
-    .prepare(`SELECT required_count, status FROM tasks WHERE id = ?`)
-    .get(taskId) as { required_count: number; status: string } | undefined;
+    .prepare(`SELECT required_count, status, engine FROM tasks WHERE id = ?`)
+    .get(taskId) as { required_count: number; status: string; engine: string } | undefined;
   if (!task) return false;
   if (task.status !== 'collecting' && task.status !== 'overdue') return false;
-  if (countMembersTowardQuota(db, taskId) < task.required_count) return false;
+  if (countMembersTowardQuota(db, taskId, task.engine) < task.required_count) return false;
   const result = db
     .prepare(
       `UPDATE tasks SET status = 'completed'

@@ -34,6 +34,7 @@ export interface TaskProgressDetail {
     status: string;
     link: string;
     post_type: string;
+    engine: 'hybrid' | 'sift';
     required_count: number;
     zca_group_id: string | null;
     group_display_name: string | null;
@@ -91,7 +92,7 @@ export function getTaskProgressDetail(
   const db = dbOf(database);
   const task = db
     .prepare(
-      `SELECT t.id, t.short_code, t.status, t.link, t.post_type, t.required_count,
+      `SELECT t.id, t.short_code, t.status, t.link, t.post_type, t.engine, t.required_count,
               t.zca_group_id, t.deadline, t.created_at, t.required_actions,
               m.display_name AS group_display_name
        FROM tasks t
@@ -105,6 +106,7 @@ export function getTaskProgressDetail(
         status: string;
         link: string;
         post_type: string;
+        engine: string;
         required_count: number;
         zca_group_id: string | null;
         deadline: number;
@@ -173,12 +175,9 @@ export function getTaskProgressDetail(
     proof_origin: string;
   }>;
 
-  const isOpen = task.status === 'collecting' || task.status === 'overdue';
+  const taskEngine: 'hybrid' | 'sift' = task.engine === 'sift' ? 'sift' : 'hybrid';
   const mode: 'hybrid' | 'sift' =
-    progressRows.length > 0 ||
-    (getTaskproofSetting('taskproof_engine', db) === 'hybrid' && isOpen)
-      ? 'hybrid'
-      : 'sift';
+    progressRows.length > 0 || taskEngine === 'hybrid' ? 'hybrid' : 'sift';
 
   const memberMap = new Map<string, { user_id: string; display_name: string }>();
   for (const cached of cachedMembers) {
@@ -303,6 +302,7 @@ export function getTaskProgressDetail(
       status: task.status,
       link: task.link,
       post_type: task.post_type || 'image',
+      engine: taskEngine,
       required_count: task.required_count,
       zca_group_id: task.zca_group_id,
       group_display_name: task.group_display_name,

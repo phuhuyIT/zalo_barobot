@@ -8,7 +8,7 @@
 
 import dotenv from 'dotenv';
 import { getWorkerPort, WORKER_BIND_HOST } from '../env';
-import { countLinkedOpenTasks } from '../records/lifecycle';
+import { countLinkedOpenSiftTasks, countLinkedOpenTasks } from '../records/lifecycle';
 import { getTaskproofSetting } from '../records/settings';
 import { closeWorkerDatabase, getWorkerDatabase } from '../records/store';
 import { setSiftArmed, stopImageMatcher } from './imageMatch';
@@ -19,7 +19,9 @@ process.env.TZ = process.env.TZ || 'Asia/Ho_Chi_Minh';
 
 try {
   const db = getWorkerDatabase();
-  if (getTaskproofSetting('taskproof_engine', db) !== 'sift') setSiftArmed(false);
+  if (getTaskproofSetting('taskproof_engine', db) !== 'sift' && countLinkedOpenSiftTasks(db) === 0) {
+    setSiftArmed(false);
+  }
 } catch (err: unknown) {
   const msg = err instanceof Error ? err.message : String(err);
   console.error('[TaskProofWorker] Từ chối start — bảng task-proof chưa sẵn sàng:', msg);

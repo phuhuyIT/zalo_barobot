@@ -56,9 +56,9 @@ function seedOpenTask(
      VALUES (?, ?, 'G', 1)`
   ).run(official, zca);
   db.prepare(
-    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
-      link, reference_text, required_count, deadline, status, created_at)
-     VALUES (?, ?, ?, ?, 'rep', ?, ?, ?, 9_999_999, 'collecting', ?)`
+    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
+      link, reference_text, required_count, deadline, status, created_at, engine)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 9_999_999, 'collecting', ?, 'sift')`
   ).run(
     opts.id ?? 't1',
     opts.code ?? 'ABC123',

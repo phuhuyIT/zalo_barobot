@@ -17,7 +17,7 @@ import { DuplicateTaskError, insertNewTask } from '../../src/taskproof/records/t
 import { _resetHybridTimersForTests } from '../../src/taskproof/worker/hybridIngest';
 import { computeDHash, hammingDistance } from '../../src/taskproof/worker/imageHash';
 import { ingestProofImage } from '../../src/taskproof/worker/proofIngest';
-import { isPageNameMatch, normalizeProofAnalysis, ProofAnalysis } from '../../src/taskproof/worker/geminiVerifier';
+import { isPageNameMatch, normalizeProofAnalysis, ProofAnalysis, resolveGeminiModel } from '../../src/taskproof/worker/geminiVerifier';
 
 const FB = 'https://www.facebook.com/page/posts/99';
 
@@ -87,8 +87,8 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
     expect(parseTaskSpec('https://www.facebook.com/share/v/abc/').actions).toEqual([]);
     expect(parseTaskSpec('https://www.facebook.com/reel/1').postType).toBeUndefined();
     expect(formatEngineReply('sift', true)).toContain(SIFT_FALLBACK_NOTE);
-    expect(formatEngineReply('sift', false)).toBe('Engine hiện tại: sift.');
-    expect(formatEngineReply('hybrid', true)).toBe('Đã chuyển engine sang hybrid.');
+    expect(formatEngineReply('sift', false)).toBe('Engine mặc định hiện tại cho task mới: sift.');
+    expect(formatEngineReply('hybrid', true)).toBe('Đã đặt engine mặc định cho task mới sang hybrid.');
   });
 
   it('blocks a second task for the same Facebook post until it is cancelled', () => {
@@ -149,7 +149,6 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
           caption: 'a',
           requiredCount: 1,
           deadlineUtcMs: 10,
-          reportGroupId: '',
           actions: ['like'],
           postType: 'image',
           postTypeLocked: false,
@@ -245,7 +244,7 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
     const postEngineMode = vi.fn().mockResolvedValue({ status: 200, json: { mode: 'sift' } });
     const deps = { sendMessage, getAdminChatId: () => 'admin_dm', postEngineMode };
     await handleTaskproofCommand(adminMessage('/engine'), deps);
-    expect(String(sendMessage.mock.calls[0][1])).toBe('Engine hiện tại: hybrid.');
+    expect(String(sendMessage.mock.calls[0][1])).toBe('Engine mặc định hiện tại cho task mới: hybrid.');
     expect(postEngineMode).not.toHaveBeenCalled();
 
     await handleTaskproofCommand(adminMessage('/engine sift'), deps);
@@ -255,11 +254,96 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
 
     sendMessage.mockClear();
     await handleTaskproofCommand(adminMessage('/engine sift'), deps);
-    expect(String(sendMessage.mock.calls[0][1])).toBe('Engine hiện tại: sift.');
+    expect(String(sendMessage.mock.calls[0][1])).toBe('Engine mặc định hiện tại cho task mới: sift.');
 
     await handleTaskproofCommand(adminMessage('/engine hybrid'), deps);
-    expect(String(sendMessage.mock.calls[1][1])).toBe('Đã chuyển engine sang hybrid.');
+    expect(String(sendMessage.mock.calls[1][1])).toBe('Đã đặt engine mặc định cho task mới sang hybrid.');
     expect(String(sendMessage.mock.calls[1][1])).not.toContain('Không đánh giá');
+  });
+
+  it('locks engine per task at creation, supports dual open engines, and allows same post in another group', async () => {
+    const db = openDb();
+    dbs.push(db);
+    setTaskproofSetting('admin_official_chat_id', 'admin_dm', db);
+    setTaskproofSetting('taskproof_engine', 'hybrid', db);
+    expect(resolveGeminiModel()).toBe('gemini-3.5-flash-lite');
+    setTaskproofSetting('gemini_model', 'gemini-2.5-flash', db);
+    expect(resolveGeminiModel()).toBe('gemini-2.5-flash');
+
+    const proofDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-per-task-'));
+    dirs.push(proofDir);
+    const sample = await pngFrom((x) => (x < 8 ? 20 : 220));
+    const samplePath = path.join(proofDir, 'sample.png');
+    fs.writeFileSync(samplePath, sample);
+
+    db.prepare(
+      `INSERT INTO group_id_map (official_chat_id, zca_group_id, display_name, linked_at)
+       VALUES ('g1', 'z1', 'Nhom 1', 1), ('g2', 'z2', 'Nhom 2', 1)`
+    ).run();
+
+    // Create a SIFT task explicitly while default is hybrid, and a Hybrid task in the same group
+    const siftTask = insertNewTask(
+      {
+        officialChatId: 'g1',
+        link: 'https://www.facebook.com/page/posts/sift-1',
+        referenceText: 'sift',
+        requiredCount: 1,
+        deadlineUtcMs: 99_000,
+        engine: 'sift',
+        now: 1,
+      },
+      db
+    );
+    const hybTask = insertNewTask(
+      {
+        officialChatId: 'g1',
+        link: 'https://www.facebook.com/page/posts/hyb-1',
+        referenceText: 'hyb',
+        requiredCount: 1,
+        deadlineUtcMs: 99_000,
+        requiredActions: ['like'],
+        engine: 'hybrid',
+        now: 2,
+      },
+      db
+    );
+    // Same post allowed in a different group g2
+    const otherGroupTask = insertNewTask(
+      {
+        officialChatId: 'g2',
+        link: 'https://m.facebook.com/page/posts/hyb-1?mibextid=xyz',
+        referenceText: 'hyb2',
+        requiredCount: 1,
+        deadlineUtcMs: 99_000,
+        now: 3,
+      },
+      db
+    );
+    expect(siftTask.engine).toBe('sift');
+    expect(hybTask.engine).toBe('hybrid');
+    expect(otherGroupTask.engine).toBe('hybrid');
+
+    // Switch default to sift; existing hybrid task keeps engine='hybrid'
+    setTaskproofSetting('taskproof_engine', 'sift', db);
+    db.prepare(`UPDATE tasks SET sample_stored_path = ? WHERE id IN (?, ?)`).run(
+      samplePath,
+      siftTask.id,
+      hybTask.id
+    );
+
+    const photo = await pngFrom((x, y) => ((x + y) % 2 === 0 ? 15 : 210));
+    const analyzeProof = vi.fn(async () => analysis({ is_same_post: false }));
+    const scoreImages = vi.fn(async () => ({ score: 0.95, decision: 'PASS' as const }));
+
+    // Image misses hybrid task, falls through to open SIFT task in same group
+    const res = await ingestProofImage(
+      db,
+      { threadId: 'z1', msgId: 'm-dual', uidFrom: 'u1', displayName: 'An', href: 'https://cdn.example/x.png' },
+      { proofDir, downloadImage: async () => photo, analyzeProof, scoreImages }
+    );
+    expect(analyzeProof).toHaveBeenCalledOnce();
+    expect(scoreImages).toHaveBeenCalledOnce();
+    expect(res).toMatchObject({ outcome: 'recorded', taskId: siftTask.id, closed: true });
   });
 
   it('records hybrid progress, mentions a copied image, and leaves a Gemini failure unclaimed', async () => {

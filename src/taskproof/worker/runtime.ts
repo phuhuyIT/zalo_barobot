@@ -18,6 +18,7 @@ import { parseActionsJson } from '../actionParser';
 import { getProofDir, getPublicBaseUrl, getQrTmpDir, getSessionFilePath, QR_URL_TTL_MS } from '../env';
 import { signedQueryString } from '../http/internalAuth';
 import {
+  countLinkedOpenSiftTasks,
   countLinkedOpenTasks,
   listDueAutoReminders,
   markOverdueTasks,
@@ -275,19 +276,31 @@ export class WorkerRuntime {
   }
 
   /**
-   * Process 1 đã ghi taskproof_engine. Worker chỉ bật hoặc tắt SIFT.
+   * Process 1 đã ghi taskproof_engine mặc định cho task mới.
+   * Chỉ giữ SIFT Python daemon khi mặc định là sift hoặc còn task SIFT mở.
    */
-  async applyEngineMode(): Promise<{ mode: 'hybrid' | 'sift' }> {
-    const db = this.db();
-    if (!db) throw new Error('taskproof database is not ready');
-    const mode = getTaskproofSetting('taskproof_engine', db) === 'sift' ? 'sift' : 'hybrid';
-    if (mode === 'sift') {
+  private needsSiftEngine(db: Database.Database): boolean {
+    return (
+      getTaskproofSetting('taskproof_engine', db) === 'sift' ||
+      countLinkedOpenSiftTasks(db) > 0
+    );
+  }
+
+  private async syncSiftDaemon(db: Database.Database, warmIfNeeded: boolean): Promise<void> {
+    if (this.needsSiftEngine(db)) {
       setSiftArmed(true);
-      await warmImageMatcher();
+      if (warmIfNeeded) await warmImageMatcher();
     } else {
       setSiftArmed(false);
       await stopImageMatcher();
     }
+  }
+
+  async applyEngineMode(): Promise<{ mode: 'hybrid' | 'sift' }> {
+    const db = this.db();
+    if (!db) throw new Error('taskproof database is not ready');
+    const mode = getTaskproofSetting('taskproof_engine', db) === 'sift' ? 'sift' : 'hybrid';
+    await this.syncSiftDaemon(db, mode === 'sift');
     return { mode };
   }
 
@@ -304,7 +317,19 @@ export class WorkerRuntime {
     return run;
   }
 
+  private syncSiftArmedIfDbReady(): void {
+    const db = this.db();
+    if (!db) return;
+    if (this.needsSiftEngine(db)) {
+      setSiftArmed(true);
+    } else {
+      setSiftArmed(false);
+      void stopImageMatcher();
+    }
+  }
+
   private async ensureListeningBody(_taskId?: string): Promise<ListenResult> {
+    this.syncSiftArmedIfDbReady();
     if (this.loggedIn) {
       this.startMessageLoop();
       this.startDeadlineTimer();
@@ -484,6 +509,7 @@ export class WorkerRuntime {
    * Không xóa session file — lần ensure-listening sau tái sử dụng.
    */
   maybeStopListening(): boolean {
+    this.syncSiftArmedIfDbReady();
     if (this.shouldStayOnline()) return false;
     this.stopDeadlineTimer();
     if (!this.loggedIn && !this.messageLoopStarted) return false;
@@ -654,7 +680,7 @@ export class WorkerRuntime {
   private ingestLimit(): number {
     const db = this.db();
     if (!db) return 1;
-    return getTaskproofSetting('taskproof_engine', db) === 'hybrid' ? 2 : 1;
+    return this.needsSiftEngine(db) ? 1 : 2;
   }
 
   private pumpIngest(): void {
@@ -1033,7 +1059,7 @@ export class WorkerRuntime {
 
     const task = db
       .prepare(
-        `SELECT id, short_code, zca_group_id, status, link, required_actions FROM tasks WHERE id = ?`
+        `SELECT id, short_code, zca_group_id, status, link, required_actions, engine FROM tasks WHERE id = ?`
       )
       .get(taskId) as
       | {
@@ -1043,6 +1069,7 @@ export class WorkerRuntime {
           status: string;
           link: string;
           required_actions: string;
+          engine: string;
         }
       | undefined;
 
@@ -1115,7 +1142,7 @@ export class WorkerRuntime {
     });
     const cacheAvailable = members.some((member) => member.user_id && !exclude.has(member.user_id));
     const requiredActions = parseActionsJson(task.required_actions) ?? ['like'];
-    const hybrid = getTaskproofSetting('taskproof_engine', db) === 'hybrid';
+    const hybrid = task.engine !== 'sift';
     let missing: MissingMember[];
     if (hybrid) {
       const progressRows = db

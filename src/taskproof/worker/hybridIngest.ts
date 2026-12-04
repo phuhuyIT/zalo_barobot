@@ -10,7 +10,7 @@ import Database from 'better-sqlite3';
 import { ActionType, formatMissingProofReply, parseActionsJson } from '../actionParser';
 import { getProofDir } from '../env';
 import { closeTaskIfQuotaReached } from '../records/lifecycle';
-import { getTaskproofExcludeUids } from '../records/settings';
+import { getTaskproofExcludeUids, getTaskproofSetting } from '../records/settings';
 import { shouldScoreZcaGroup } from './groupMap';
 import { downloadProofBytes } from './imageFetch';
 import { compressProofJpeg, computeDHashOnly, hammingDistance } from './imageHash';
@@ -42,6 +42,7 @@ export type HybridIngestDeps = ProofIngestDeps;
 export interface HybridIngestOptions {
   onlyTaskId?: string;
   ignoreProcessed?: boolean;
+  deferClaimIfNoMatch?: boolean;
 }
 
 export type HybridIngestResult = ProofIngestResult;
@@ -79,6 +80,7 @@ function listHybridCandidates(
          ON p.task_id = t.id AND p.uid_from = ?
        WHERE ${taskFilter}
          AND t.status IN ('collecting', 'overdue')
+         AND t.engine = 'hybrid'
          AND IFNULL(t.sample_stored_path, '') != ''
          AND COALESCE(p.is_completed, 0) = 0
        ORDER BY t.created_at DESC`
@@ -280,6 +282,7 @@ export async function ingestHybridProof(
     const senderName = (image.displayName || '').trim();
     try {
       const sampleJpeg = await getCompressedSample(task.id, task.sample_stored_path);
+      const model = getTaskproofSetting('gemini_model', db);
       analysis = await analyze({
         sampleJpeg,
         proofJpeg,
@@ -288,6 +291,7 @@ export async function ingestHybridProof(
         requiredActions: required,
         ...(expectedPage ? { expectedPageName: expectedPage } : {}),
         ...(senderName && senderName !== uidFrom && senderName !== cleanUid ? { senderName } : {}),
+        ...(model ? { model } : {}),
       });
     } catch (err: unknown) {
       const permanent = isPermanentGeminiError(err);
@@ -402,7 +406,9 @@ export async function ingestHybridProof(
     };
   }
 
-  claimProcessedMessage(db, zcaGroupId, msgId, now());
+  if (!opts.deferClaimIfNoMatch) {
+    claimProcessedMessage(db, zcaGroupId, msgId, now());
+  }
   if (hitProofCap && !scored) {
     const prev = cappedTask ? readProgress(db, cappedTask.id, uidFrom, cleanUid) : undefined;
     const missing = cappedTask

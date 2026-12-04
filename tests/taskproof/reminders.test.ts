@@ -50,7 +50,6 @@ function openListRow(
 ): TaskListRow {
   return {
     official_chat_id: 'off',
-    report_group_id: 'rep',
     link: 'https://facebook.com/example/posts/1',
     reference_text: '',
     required_count: 1,
@@ -90,13 +89,19 @@ function groupText(text: string, chatId = 'off_group') {
 
 function insertOpenTask(
   db: Database.Database,
-  opts: { id?: string; code?: string; zca?: string | null; status?: string } = {}
+  opts: { id?: string; code?: string; zca?: string | null; status?: string; engine?: 'hybrid' | 'sift' } = {}
 ): void {
   db.prepare(
-    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
-      link, reference_text, required_count, deadline, status, created_at)
-     VALUES (?, ?, 'off_group', ?, 'rep', 'https://x', 'cap', 3, 0, ?, 0)`
-  ).run(opts.id || 't1', opts.code || 'ABC123', opts.zca === undefined ? 'zgr-1' : opts.zca, opts.status || 'collecting');
+    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
+      link, reference_text, required_count, deadline, status, created_at, engine)
+     VALUES (?, ?, 'off_group', ?, 'https://x', 'cap', 3, 0, ?, 0, ?)`
+  ).run(
+    opts.id || 't1',
+    opts.code || 'ABC123',
+    opts.zca === undefined ? 'zgr-1' : opts.zca,
+    opts.status || 'collecting',
+    opts.engine ?? 'sift'
+  );
 }
 
 function groupInfo(partial: Partial<ZcaGroupInfoSnapshot> & { memberIds: string[] }): ZcaGroupInfoSnapshot {
@@ -718,7 +723,7 @@ describe('task-proof reminders (Step 7)', () => {
     it('hybrid still reminds a member who sent a proof but has not finished every action', async () => {
       const db = openDb();
       setTaskproofSetting('taskproof_engine', 'hybrid', db);
-      insertOpenTask(db);
+      insertOpenTask(db, { engine: 'hybrid' });
       db.prepare(
         `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, match_score, created_at)
          VALUES ('s1', 't1', 'u1', 'A', 'https://img', 0.9, 0)`
@@ -748,7 +753,7 @@ describe('task-proof reminders (Step 7)', () => {
     it('groups hybrid reminders by per-member remaining actions (partial vs unstarted)', async () => {
       const db = openDb();
       setTaskproofSetting('taskproof_engine', 'hybrid', db);
-      insertOpenTask(db);
+      insertOpenTask(db, { engine: 'hybrid' });
       db.prepare(`UPDATE tasks SET required_actions = '["like","share"]' WHERE id = 't1'`).run();
       // u1, u2 only shared -> still missing like; u3 completed; u4 did nothing -> missing like, chia sẻ
       db.prepare(

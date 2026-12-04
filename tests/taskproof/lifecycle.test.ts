@@ -59,9 +59,9 @@ function insertTask(
   } = {}
 ): void {
   db.prepare(
-    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
-      link, reference_text, required_count, deadline, status, created_at, remind_count, reminded_at)
-     VALUES (?, ?, 'off_group', ?, 'rep', ?, 'cap', ?, ?, ?, ?, ?, ?)`
+    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
+      link, reference_text, required_count, deadline, status, created_at, remind_count, reminded_at, engine)
+     VALUES (?, ?, 'off_group', ?, ?, 'cap', ?, ?, ?, ?, ?, ?, 'sift')`
   ).run(
     opts.id || 't1',
     opts.code || 'ABC123',

@@ -18,12 +18,18 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import { getProofDir } from '../env';
 import { closeTaskIfQuotaReached } from '../records/lifecycle';
-import { getTaskproofExcludeUids, getTaskproofSetting } from '../records/settings';
+import { getTaskproofExcludeUids } from '../records/settings';
 import { shouldScoreZcaGroup } from './groupMap';
 import { ingestHybridProof } from './hybridIngest';
 import type { analyzeProofAgainstSample } from './geminiVerifier';
 import { downloadProofBytes } from './imageFetch';
-import { ImageMatchCandidate, ImageScore, pickBestImageMatch, ScoreImagePair } from './imageMatch';
+import {
+  ImageMatchCandidate,
+  ImageScore,
+  pickBestImageMatch,
+  ScoreImagePair,
+  setSiftArmed,
+} from './imageMatch';
 import { observeMember, stripMemberId } from './memberCache';
 import { proofJpegPath } from '../records/proofPath';
 import { loadSession, ZcaCredentials } from './session';
@@ -138,12 +144,39 @@ function listOpenCandidates(
       `SELECT id, short_code, created_at, reference_path FROM (
          SELECT t.id, t.short_code, t.created_at, ${REFERENCE_PATH_SQL} AS reference_path
          FROM tasks t
-         WHERE ${taskFilter} AND t.status IN ('collecting', 'overdue')
+         WHERE ${taskFilter}
+           AND t.status IN ('collecting', 'overdue')
+           AND t.engine = 'sift'
        )
        WHERE IFNULL(reference_path, '') != ''
        ORDER BY created_at ASC, id ASC`
     )
     .all(...params) as OpenTaskRow[];
+}
+
+function listOpenTaskEngines(
+  db: Database.Database,
+  zcaGroupId: string,
+  onlyTaskId?: string
+): Set<'hybrid' | 'sift'> {
+  const rows = (onlyTaskId
+    ? db
+        .prepare(
+          `SELECT engine FROM tasks
+           WHERE id = ? AND zca_group_id = ? AND status IN ('collecting', 'overdue')`
+        )
+        .all(onlyTaskId, zcaGroupId)
+    : db
+        .prepare(
+          `SELECT DISTINCT engine FROM tasks
+           WHERE zca_group_id = ? AND status IN ('collecting', 'overdue')`
+        )
+        .all(zcaGroupId)) as Array<{ engine: string }>;
+  const engines = new Set<'hybrid' | 'sift'>();
+  for (const row of rows) {
+    engines.add(row.engine === 'sift' ? 'sift' : 'hybrid');
+  }
+  return engines;
 }
 
 function submissionsHaveOrigin(db: Database.Database): boolean {
@@ -235,14 +268,28 @@ export async function ingestProofImage(
   deps: ProofIngestDeps = {},
   opts: ProofIngestOptions = {}
 ): Promise<ProofIngestResult> {
-  if (getTaskproofSetting('taskproof_engine', db) === 'hybrid') {
-    return ingestHybridProof(db, image, deps, opts);
+  const zcaGroupId = (image.threadId || '').trim();
+  const engines = zcaGroupId
+    ? listOpenTaskEngines(db, zcaGroupId, opts.onlyTaskId)
+    : new Set<'hybrid' | 'sift'>();
+  if (engines.has('hybrid')) {
+    const hybridResult = await ingestHybridProof(db, image, deps, {
+      ...opts,
+      deferClaimIfNoMatch: engines.has('sift'),
+    });
+    if (
+      !engines.has('sift') ||
+      hybridResult.outcome === 'recorded' ||
+      hybridResult.outcome === 'skipped' ||
+      (hybridResult.reason !== 'no_reference' && hybridResult.reason !== 'below_threshold')
+    ) {
+      return hybridResult;
+    }
   }
   const now = deps.now ?? Date.now;
   const proofDir = deps.proofDir ?? getProofDir();
   const newId = deps.newId ?? (() => crypto.randomUUID());
 
-  const zcaGroupId = (image.threadId || '').trim();
   const msgId = (image.msgId || '').trim();
   const uidFrom = (image.uidFrom || '').trim();
   if (!zcaGroupId || !msgId || !uidFrom || uidFrom === '0') {
@@ -296,6 +343,7 @@ export async function ingestProofImage(
 
   let winner: { candidate: ImageMatchCandidate; result: ImageScore } | null;
   try {
+    if (!deps.scoreImages) setSiftArmed(true);
     winner = await pickBestImageMatch(downloaded.buffer, candidates, deps.scoreImages);
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);

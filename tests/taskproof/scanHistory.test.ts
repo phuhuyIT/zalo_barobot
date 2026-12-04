@@ -53,9 +53,9 @@ function seedOpenTask(
      VALUES ('off_group', ?, 'G', 1)`
   ).run(zca);
   db.prepare(
-    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
-      link, reference_text, required_count, deadline, status, created_at)
-     VALUES (?, ?, 'off_group', ?, 'rep', 'https://x', ?, ?, 9_999_999, 'collecting', 10)`
+    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
+      link, reference_text, required_count, deadline, status, created_at, engine)
+     VALUES (?, ?, 'off_group', ?, 'https://x', ?, ?, 9_999_999, 'collecting', 10, 'sift')`
   ).run(opts.id ?? 't1', opts.code ?? 'ABC123', zca, opts.caption ?? 'TEST TASK PROOF OCR', opts.required ?? 5);
 }
 
