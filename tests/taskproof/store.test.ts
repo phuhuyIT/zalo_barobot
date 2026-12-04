@@ -76,17 +76,17 @@ describe('task-proof schema (Step 2)', () => {
     initTaskproofTables(db);
     expect(submissionsHaveInlineMemberUnique(db)).toBe(false);
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at)
-       VALUES (?, ?, ?, NULL, ?, ?, ?, 1, 0, 'collecting', 0)`
-    ).run('t1', 'ABC123', 'off_1', 'rep_1', 'https://example.com', 'caption');
+       VALUES (?, ?, ?, NULL, ?, ?, 1, 0, 'collecting', 0)`
+    ).run('t1', 'ABC123', 'off_1', 'https://example.com', 'caption');
 
     expect(() =>
       db
         .prepare(
-          `INSERT INTO tasks (id, short_code, official_chat_id, report_group_id,
+          `INSERT INTO tasks (id, short_code, official_chat_id,
             link, reference_text, required_count, deadline, status, created_at)
-           VALUES ('t2', 'ABC123', 'off_1', 'rep_1', 'https://x', 'c', 1, 0, 'collecting', 0)`
+           VALUES ('t2', 'ABC123', 'off_1', 'https://x', 'c', 1, 0, 'collecting', 0)`
         )
         .run()
     ).toThrow();

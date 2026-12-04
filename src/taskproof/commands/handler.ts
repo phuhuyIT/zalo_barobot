@@ -10,6 +10,7 @@ import { getSharedZaloClient } from '../../core/zaloClient';
 import { getDatabase } from '../../store';
 import { ACTION_LABELS, parseTaskSpec } from '../actionParser';
 import { formatEngineReply } from '../engineMode';
+import { normalizeFacebookUrl } from './facebookUrl';
 import {
   GROUP_COMMAND_HINT,
   LIENKET_IN_GROUP_HINT,
@@ -32,6 +33,8 @@ import { kickTaskCompletionReport, TaskReportResult } from '../records/report';
 import { getTaskproofSetting, setTaskproofSetting } from '../records/settings';
 import { updateTaskConfig } from '../records/taskEditor';
 import {
+  duplicateTaskMessage,
+  findDuplicatePostTask,
   formatTasksListReply,
   insertNewTask,
   InsertedTask,
@@ -154,19 +157,21 @@ export function formatParseReply(inbound: WebhookInbound): string | null {
   switch (parsed.command) {
     case 'task': {
       const soLuong = parsed.fields.requiredCount === null ? 'mặc định' : String(parsed.fields.requiredCount);
-      const baoCao = parsed.fields.reportGroupId || 'mặc định';
       const han =
         parsed.fields.deadlineUtcMs && parsed.fields.deadlineUtcMs > 0
           ? `${formatVnDeadline(parsed.fields.deadlineUtcMs)} (Asia/Ho_Chi_Minh)`
           : 'mặc định (1 giờ sau khi tạo)';
-      return [
+      const lines = [
         'Lệnh /task hợp lệ.',
         `• Link: ${parsed.fields.link}`,
         `• Caption: ${parsed.fields.caption || '(ảnh mẫu)'}`,
         `• Số lượng: ${soLuong}`,
         `• Hạn chót: ${han}`,
-        `• Báo cáo: ${baoCao}`,
-      ].join('\n');
+      ];
+      if (parsed.fields.engine) {
+        lines.push(`• Engine: ${parsed.fields.engine}`);
+      }
+      return lines.join('\n');
     }
     case 'tasks':
       return 'Lệnh /tasks hợp lệ.';
@@ -677,11 +682,11 @@ async function sendSamplePicker(
       caption,
       requiredCount: pending.requiredCount,
       deadlineUtcMs: pending.deadline > 0 ? pending.deadline : null,
-      reportGroupId: pending.reportGroupId,
       needsSampleImage: false,
       actions: pending.requiredActions,
       postType: pending.postType ?? undefined,
       postTypeLocked: pending.postTypeLocked,
+      engine: pending.engine ?? undefined,
     },
     inbound,
     deps,
@@ -726,12 +731,31 @@ async function acceptSamplePhoto(
   await sendSamplePicker(inbound, caption, deps);
 }
 
+function defaultEngineSetting(): 'hybrid' | 'sift' {
+  try {
+    return getTaskproofSetting('taskproof_engine') === 'sift' ? 'sift' : 'hybrid';
+  } catch {
+    return 'hybrid';
+  }
+}
+
+function findSingleGroupDuplicate(officialChatId: string, link: string): { short_code: string; status: string } | null {
+  const canonical = normalizeFacebookUrl(link);
+  if (!canonical) return null;
+  try {
+    return findDuplicatePostTask(officialChatId, canonical.canonicalUrl);
+  } catch {
+    return null;
+  }
+}
+
 async function handleTaskCreate(
   inbound: WebhookInbound,
   parsed: Extract<ParseCommandResult, { ok: true; command: 'task' }>,
   deps: TaskproofCommandDeps
 ): Promise<void> {
-  const fields = parsed.fields;
+  const effectiveEngine = parsed.fields.engine ?? defaultEngineSetting();
+  const fields: ParsedTaskFields = { ...parsed.fields, engine: effectiveEngine };
   const now = (deps.now ?? Date.now)();
   cancelOpenGroupPicks(inbound.chatId);
   clearSamplePending(inbound.chatId);
@@ -742,18 +766,30 @@ async function handleTaskCreate(
       await deps.sendMessage(inbound.chatId, NO_LINKED_GROUPS_HINT);
       return;
     }
+    if (groups.length === 1) {
+      const existing = findSingleGroupDuplicate(groups[0].official_chat_id, fields.link);
+      if (existing) {
+        await deps.sendMessage(inbound.chatId, duplicateTaskMessage(existing));
+        return;
+      }
+    }
+    const actionsForPending =
+      effectiveEngine === 'sift' && (!fields.actions || fields.actions.length === 0)
+        ? (['like'] as const)
+        : fields.actions ?? null;
     saveAwaitingSample({
       adminChatId: inbound.chatId,
       link: fields.link,
       requiredCount: fields.requiredCount,
       deadline: fields.deadlineUtcMs && fields.deadlineUtcMs > 0 ? fields.deadlineUtcMs : 0,
-      reportGroupId: fields.reportGroupId,
       now,
-      requiredActions: fields.actions ?? null,
+      requiredActions: actionsForPending ? [...actionsForPending] : null,
       postType: fields.postType ?? null,
       postTypeLocked: Boolean(fields.postTypeLocked),
+      engine: effectiveEngine,
     });
-    const actionsReady = Boolean(fields.actions && fields.actions.length > 0);
+    const actionsReady =
+      effectiveEngine === 'sift' || Boolean(fields.actions && fields.actions.length > 0);
     if (!actionsReady) {
       const photoAttached = isSampleImageMessage(inbound) && Boolean(inboundPhotoUrl(inbound));
       await deps.sendMessage(inbound.chatId, photoAttached ? RESEND_SAMPLE_PHOTO : ACTIONS_ASK_REPLY);
@@ -763,7 +799,10 @@ async function handleTaskCreate(
       await acceptSamplePhoto(inbound, deps);
       return;
     }
-    await deps.sendMessage(inbound.chatId, sampleAskReply(fields.actions ?? null));
+    await deps.sendMessage(
+      inbound.chatId,
+      sampleAskReply(actionsForPending ? [...actionsForPending] : null, effectiveEngine)
+    );
     return;
   }
 
@@ -784,25 +823,40 @@ async function maybeAnswerActions(
   const text = (inbound.commandText || inbound.text || '').trim();
   if (!text || text.startsWith('/')) return false;
   const spec = parseTaskSpec(text);
-  if (spec.actions.length === 0) {
-    if (spec.postType) {
-      updatePendingActions(inbound.chatId, [], spec.postType, true, now);
+  const nextEngine = spec.engine ?? pending.engine;
+  if (spec.actions.length === 0 && spec.engine !== 'sift') {
+    if (spec.postType || spec.engine) {
+      updatePendingActions(
+        inbound.chatId,
+        [],
+        spec.postType ?? pending.postType,
+        Boolean(spec.postType),
+        now,
+        undefined,
+        nextEngine
+      );
     }
     await deps.sendMessage(inbound.chatId, ACTIONS_ASK_REPLY);
     return true;
   }
+  const nextActions = spec.actions.length > 0 ? spec.actions : (['like'] as const);
   const updated = updatePendingActions(
     inbound.chatId,
-    spec.actions,
+    [...nextActions],
     spec.postType ?? pending.postType,
     Boolean(spec.postType) || pending.postTypeLocked,
-    now
+    now,
+    undefined,
+    nextEngine
   );
   if (!updated) {
     await deps.sendMessage(inbound.chatId, 'Hết hạn chờ ảnh mẫu. Gõ /task <link> lại.');
     return true;
   }
-  await deps.sendMessage(inbound.chatId, sampleAskReply(updated.requiredActions));
+  await deps.sendMessage(
+    inbound.chatId,
+    sampleAskReply(updated.requiredActions, updated.engine)
+  );
   return true;
 }
 

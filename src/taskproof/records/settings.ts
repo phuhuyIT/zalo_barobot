@@ -22,14 +22,15 @@ export interface TaskproofSettings {
   max_reminder_text_len: number;
   task_stale_after_ms: number;
   link_pending_ms: number;
-  default_report_group_id: string;
   admin_official_chat_id: string;
   official_bot_uid: string;
   zca_own_uid: string;
   /** UID zca của admin trong nhóm. Ảnh mẫu lúc /task được tính là minh chứng của uid này. */
   admin_zca_uid: string;
   remind_exclude_uids: string[];
-  /** hybrid | sift. Không nằm trên form settings. */
+  /** Model Gemini Vision dùng ở chế độ hybrid. Chỉnh trên UI tab Minh chứng. */
+  gemini_model: string;
+  /** hybrid | sift. Mặc định cho task mới tạo. Không nằm trên form settings. */
   taskproof_engine: 'hybrid' | 'sift';
 }
 
@@ -47,12 +48,12 @@ export const TASKPROOF_SETTING_DEFAULTS: TaskproofSettings = {
   max_reminder_text_len: 1500,
   task_stale_after_ms: 604_800_000,
   link_pending_ms: 120_000,
-  default_report_group_id: '',
   admin_official_chat_id: '',
   official_bot_uid: '',
   zca_own_uid: '',
   admin_zca_uid: '',
   remind_exclude_uids: [],
+  gemini_model: 'gemini-3.5-flash-lite',
   taskproof_engine: 'hybrid',
 };
 
@@ -108,8 +109,8 @@ export const TASKPROOF_UI_SETTING_KEYS: TaskproofSettingKey[] = [
   'zca_own_uid',
   'admin_zca_uid',
   'remind_exclude_uids',
-  'default_report_group_id',
   'admin_official_chat_id',
+  'gemini_model',
   'max_mentions_per_message',
   'max_reminder_text_len',
   'default_required_count',
@@ -139,6 +140,10 @@ function coerceSetting<K extends TaskproofSettingKey>(
   if (typeof parsed === 'string') {
     if (key === 'taskproof_engine') {
       return (parsed.trim() === 'sift' ? 'sift' : 'hybrid') as TaskproofSettings[K];
+    }
+    if (key === 'gemini_model') {
+      const trimmed = parsed.trim();
+      return (trimmed || fallback) as TaskproofSettings[K];
     }
     return parsed.trim() as TaskproofSettings[K];
   }

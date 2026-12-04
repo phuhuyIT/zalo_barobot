@@ -109,16 +109,16 @@ describe('Scheduler runDueJobs() reminders and failure alert', () => {
     initTaskproofTables(mockDb);
     mockDb
       .prepare(
-        `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+        `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
           link, reference_text, required_count, deadline, status, created_at)
-         VALUES ('old', 'OLD001', 'off', 'zgr-1', 'rep', 'https://x', 'c', 1, 0, 'collecting', 0)`
+         VALUES ('old', 'OLD001', 'off', 'zgr-1', 'https://x', 'c', 1, 0, 'collecting', 0)`
       )
       .run();
     mockDb
       .prepare(
-        `INSERT INTO tasks (id, short_code, official_chat_id, report_group_id,
+        `INSERT INTO tasks (id, short_code, official_chat_id,
           link, reference_text, required_count, deadline, status, created_at)
-         VALUES ('fresh', 'NEW001', 'off', 'rep', 'https://x', 'c', 1, 0, 'overdue', ?)`
+         VALUES ('fresh', 'NEW001', 'off', 'https://x', 'c', 1, 0, 'overdue', ?)`
       )
       .run(Date.now());
 

@@ -27,7 +27,6 @@ describe('insertNewTask / listTasks (T1, T3)', () => {
        VALUES ('off_group', 'zca-thread-1', 'Nhom', 1)`
     ).run();
     setTaskproofSetting('default_required_count', 3, db);
-    setTaskproofSetting('default_report_group_id', 'default_rep', db);
 
     const created = insertNewTask(
       {
@@ -47,7 +46,7 @@ describe('insertNewTask / listTasks (T1, T3)', () => {
     expect(created.short_code).not.toBe(created.id.slice(0, 6).toUpperCase());
     expect(created.zca_group_id).toBe('zca-thread-1');
     expect(created.required_count).toBe(3);
-    expect(created.report_group_id).toBe('default_rep');
+    expect(created.engine).toBe('hybrid');
     expect(created.status).toBe('collecting');
     db.close();
   });
@@ -63,9 +62,9 @@ describe('insertNewTask / listTasks (T1, T3)', () => {
   it('retries short_code on UNIQUE collision instead of slicing the UUID', () => {
     const db = openDb();
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count)
-       VALUES ('existing', 'AAAAAA', 'off', 'rep', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
+       VALUES ('existing', 'AAAAAA', 'off', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
     ).run();
 
     const created = insertNewTask(
@@ -87,9 +86,9 @@ describe('insertNewTask / listTasks (T1, T3)', () => {
     const db = openDb();
     setTaskproofSetting('taskproof_engine', 'sift', db);
     const insert = db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
-        link, reference_text, required_count, deadline, status, created_at, remind_count)
-       VALUES (?, ?, 'off', NULL, 'rep', ?, 'c', 2, 1, ?, ?, 1)`
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
+        link, reference_text, required_count, deadline, status, created_at, remind_count, engine)
+       VALUES (?, ?, 'off', NULL, ?, 'c', 2, 1, ?, ?, 1, 'sift')`
     );
     insert.run('t1', 'ABC123', 'https://facebook.com/posts/abc', 'collecting', 2);
     insert.run('t2', 'DEF456', 'https://facebook.com/posts/def', 'overdue', 3);
@@ -121,14 +120,14 @@ describe('insertNewTask / listTasks (T1, T3)', () => {
     const db = openDb();
     setTaskproofSetting('taskproof_engine', 'hybrid', db);
     const insert = db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count,
-        required_actions, post_type)
-       VALUES (?, ?, 'off', NULL, 'rep', ?, 'c', 5, 1, ?, ?, 0, ?, ?)`
+        required_actions, post_type, engine)
+       VALUES (?, ?, 'off', NULL, ?, 'c', 5, 1, ?, ?, 0, ?, ?, ?)`
     );
-    insert.run('hyb-1', 'HYB001', 'https://facebook.com/posts/h1', 'collecting', 30, '["like","share"]', 'video');
-    insert.run('hyb-0', 'HYB000', 'https://facebook.com/posts/h0', 'collecting', 20, '["like"]', 'image');
-    insert.run('leg-1', 'LEG001', 'https://facebook.com/posts/l1', 'completed', 10, '["like"]', 'image');
+    insert.run('hyb-1', 'HYB001', 'https://facebook.com/posts/h1', 'collecting', 30, '["like","share"]', 'video', 'hybrid');
+    insert.run('hyb-0', 'HYB000', 'https://facebook.com/posts/h0', 'collecting', 20, '["like"]', 'image', 'hybrid');
+    insert.run('leg-1', 'LEG001', 'https://facebook.com/posts/l1', 'completed', 10, '["like"]', 'image', 'sift');
 
     const insertSub = db.prepare(
       `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, match_score, created_at, proof_origin)

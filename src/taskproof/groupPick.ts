@@ -52,7 +52,6 @@ export interface GroupPickRow {
   reference_text: string;
   required_count: number | null;
   deadline: number;
-  report_group_id: string;
   groups: LinkedGroup[];
   created_at: number;
   expires_at: number;
@@ -61,6 +60,7 @@ export interface GroupPickRow {
   required_actions: string | null;
   post_type: string | null;
   post_type_locked: number;
+  engine: 'hybrid' | 'sift' | null;
 }
 
 export interface PlaceTaskDeps {
@@ -109,8 +109,8 @@ function parseGroupsJson(raw: string): LinkedGroup[] {
 }
 
 const PICK_COLUMNS = `token, admin_chat_id, link, reference_text, required_count, deadline,
-            report_group_id, groups_json, created_at, expires_at, consumed_at,
-            chosen_official_chat_id, required_actions, post_type, post_type_locked`;
+            groups_json, created_at, expires_at, consumed_at,
+            chosen_official_chat_id, required_actions, post_type, post_type_locked, engine`;
 
 function mapPickRow(row: {
   token: string;
@@ -119,7 +119,6 @@ function mapPickRow(row: {
   reference_text: string;
   required_count: number | null;
   deadline: number;
-  report_group_id: string;
   groups_json: string;
   created_at: number;
   expires_at: number;
@@ -128,7 +127,9 @@ function mapPickRow(row: {
   required_actions: string | null;
   post_type: string | null;
   post_type_locked: number;
+  engine: string | null;
 }): GroupPickRow {
+  const engine = row.engine === 'sift' || row.engine === 'hybrid' ? row.engine : null;
   return {
     token: row.token,
     admin_chat_id: row.admin_chat_id,
@@ -136,7 +137,6 @@ function mapPickRow(row: {
     reference_text: row.reference_text,
     required_count: row.required_count,
     deadline: row.deadline,
-    report_group_id: row.report_group_id,
     groups: parseGroupsJson(row.groups_json),
     created_at: row.created_at,
     expires_at: row.expires_at,
@@ -145,6 +145,7 @@ function mapPickRow(row: {
     required_actions: row.required_actions,
     post_type: row.post_type,
     post_type_locked: row.post_type_locked,
+    engine,
   };
 }
 
@@ -161,10 +162,10 @@ function taskInsertFromFields(
     referenceText: fields.caption,
     requiredCount: fields.requiredCount,
     deadlineUtcMs,
-    reportGroupId: fields.reportGroupId,
     requiredActions: fields.actions ?? null,
     postType: fields.postType,
     postTypeLocked: Boolean(fields.postTypeLocked),
+    ...(fields.engine ? { engine: fields.engine } : {}),
   };
 }
 
@@ -175,11 +176,11 @@ export function fieldsFromPick(pick: GroupPickRow): ParsedTaskFields {
     caption: pick.reference_text,
     requiredCount: pick.required_count,
     deadlineUtcMs: pick.deadline > 0 ? pick.deadline : null,
-    reportGroupId: pick.report_group_id,
     needsSampleImage: false,
     actions: parseActionsJson(pick.required_actions),
     postType,
     postTypeLocked: pick.post_type_locked === 1,
+    ...(pick.engine ? { engine: pick.engine } : {}),
   };
 }
 
@@ -206,6 +207,8 @@ export function createGroupPick(
       : null;
   const deadlineVal =
     input.fields.deadlineUtcMs && input.fields.deadlineUtcMs > 0 ? input.fields.deadlineUtcMs : 0;
+  const engine =
+    input.fields.engine === 'sift' || input.fields.engine === 'hybrid' ? input.fields.engine : null;
 
   db.transaction(() => {
     db.prepare(`DELETE FROM task_group_picks WHERE admin_chat_id = ? AND consumed_at IS NULL`).run(
@@ -214,8 +217,8 @@ export function createGroupPick(
     db.prepare(
       `INSERT INTO task_group_picks (
          token, admin_chat_id, link, reference_text, required_count, deadline,
-         report_group_id, groups_json, created_at, expires_at,
-         required_actions, post_type, post_type_locked
+         groups_json, created_at, expires_at,
+         required_actions, post_type, post_type_locked, engine
        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       token,
@@ -224,13 +227,13 @@ export function createGroupPick(
       input.fields.caption,
       input.fields.requiredCount,
       deadlineVal,
-      input.fields.reportGroupId || '',
       JSON.stringify(input.groups),
       now,
       expiresAt,
       requiredActions,
       input.fields.postType || null,
-      input.fields.postTypeLocked ? 1 : 0
+      input.fields.postTypeLocked ? 1 : 0,
+      engine
     );
   })();
 
@@ -241,7 +244,6 @@ export function createGroupPick(
     reference_text: input.fields.caption,
     required_count: input.fields.requiredCount,
     deadline: input.fields.deadlineUtcMs && input.fields.deadlineUtcMs > 0 ? input.fields.deadlineUtcMs : 0,
-    report_group_id: input.fields.reportGroupId || '',
     groups: input.groups,
     created_at: now,
     expires_at: expiresAt,
@@ -250,6 +252,7 @@ export function createGroupPick(
     required_actions: requiredActions,
     post_type: input.fields.postType || null,
     post_type_locked: input.fields.postTypeLocked ? 1 : 0,
+    engine,
   };
 }
 
@@ -372,26 +375,29 @@ export function formatVnDeadline(utcMs: number): string {
 
 export function fieldSummary(fields: ParsedTaskFields): string[] {
   const soLuong = fields.requiredCount === null ? 'mặc định' : String(fields.requiredCount);
-  const baoCao = fields.reportGroupId || 'mặc định';
   const han =
     fields.deadlineUtcMs && fields.deadlineUtcMs > 0
       ? `${formatVnDeadline(fields.deadlineUtcMs)} (Asia/Ho_Chi_Minh)`
       : 'mặc định (1 giờ sau khi tạo)';
-  return [
+  const lines = [
     `• Link: ${fields.link}`,
     `• Caption: ${fields.caption}`,
     `• Số lượng: ${soLuong}`,
     `• Hạn chót: ${han}`,
-    `• Báo cáo: ${baoCao}`,
   ];
+  if (fields.engine) {
+    lines.push(`• Engine: ${fields.engine}`);
+  }
+  return lines;
 }
 
 /** Tin trong nhóm: link bài và ảnh thành viên phải nộp theo việc của task. */
-export function formatGroupTaskPost(_created: InsertedTask, fields: ParsedTaskFields): string {
+export function formatGroupTaskPost(created: InsertedTask, fields: ParsedTaskFields): string {
   const link = (fields.link || '').trim();
   const ask = 'Các đồng chí thực hiện nhé!';
+  const isSift = (created.engine ?? fields.engine) === 'sift';
   const guide =
-    fields.actions && fields.actions.length > 0 ? `\n${memberProofGuide(fields.actions)}` : '';
+    !isSift && fields.actions && fields.actions.length > 0 ? `\n${memberProofGuide(fields.actions)}` : '';
   return link ? `${link}\n${ask}${guide}` : `${ask}${guide}`;
 }
 
@@ -449,9 +455,10 @@ async function announcePlacedTask(
       ...fields,
       requiredCount: created.required_count,
       deadlineUtcMs: created.deadline,
+      engine: created.engine ?? fields.engine,
     }),
   ];
-  if (fields.actions && fields.actions.length > 0) {
+  if (created.engine !== 'sift' && fields.actions && fields.actions.length > 0) {
     lines.push(memberProofGuide(fields.actions));
   }
   if (!groupPosted) {

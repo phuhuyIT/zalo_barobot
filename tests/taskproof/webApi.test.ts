@@ -59,7 +59,7 @@ describe('Task-proof Web UI API (Step 12)', () => {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         default_required_count: 8,
-        default_report_group_id: 'rep_group',
+        gemini_model: 'gemini-2.5-flash',
         remind_exclude_uids: 'uid_a, uid_b',
         INTERNAL_API_KEY: 'should-not-store',
         PUBLIC_BASE_URL: 'https://evil.example',
@@ -69,10 +69,19 @@ describe('Task-proof Web UI API (Step 12)', () => {
     const data = await res.json();
     expect(data.success).toBe(true);
     expect(data.settings.default_required_count).toBe(8);
-    expect(data.settings.default_report_group_id).toBe('rep_group');
+    expect(data.settings.gemini_model).toBe('gemini-2.5-flash');
     expect(data.settings.remind_exclude_uids).toEqual(['uid_a', 'uid_b']);
     expect(data.settings.INTERNAL_API_KEY).toBeUndefined();
     expect(getTaskproofSetting('default_required_count', db)).toBe(8);
+    expect(getTaskproofSetting('gemini_model', db)).toBe('gemini-2.5-flash');
+
+    const blankModel = await fetch(`${baseUrl}/api/taskproof/settings`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ gemini_model: '   ' }),
+    });
+    expect(blankModel.status).toBe(200);
+    expect((await blankModel.json()).settings.gemini_model).toBe('gemini-3.5-flash-lite');
   });
 
   it('lists cached group members for the exclude buttons', async () => {
@@ -193,9 +202,9 @@ describe('Task-proof Web UI API (Step 12)', () => {
 
   it('adds and deletes a group map, unlinking open tasks on delete', async () => {
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count)
-       VALUES ('t1', 'MAP001', 'off_1', 'zca-old', 'rep', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
+       VALUES ('t1', 'MAP001', 'off_1', 'zca-old', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
     ).run();
 
     const added = await fetch(`${baseUrl}/api/taskproof/group-map`, {
@@ -242,10 +251,10 @@ describe('Task-proof Web UI API (Step 12)', () => {
 
   it('/dong and /huy use the same complete/cancel functions as chat commands', async () => {
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count)
-       VALUES ('t1', 'DNG001', 'off', 'rep', 'https://x', 'c', 1, 1, 'collecting', 1, 0),
-              ('t2', 'HUY001', 'off', 'rep', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
+       VALUES ('t1', 'DNG001', 'off', 'https://x', 'c', 1, 1, 'collecting', 1, 0),
+              ('t2', 'HUY001', 'off', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
     ).run();
 
     const dong = await fetch(`${baseUrl}/api/taskproof/tasks/dng001/dong`, { method: 'POST' });
@@ -301,10 +310,10 @@ describe('Task-proof Web UI API (Step 12)', () => {
 
   it('includes engine state and task required_actions/post_type in GET /api/taskproof', async () => {
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count,
         required_actions, post_type)
-       VALUES ('t1', 'ENG001', 'off', 'rep', 'https://x', 'c', 3, 1, 'collecting', 1, 0, '["like","share"]', 'video')`
+       VALUES ('t1', 'ENG001', 'off', 'https://x', 'c', 3, 1, 'collecting', 1, 0, '["like","share"]', 'video')`
     ).run();
 
     const initialRes = await fetch(`${baseUrl}/api/taskproof`);
@@ -362,10 +371,10 @@ describe('Task-proof Web UI API (Step 12)', () => {
 
     // Hybrid task: ["like","share"]
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count,
-        required_actions, post_type)
-       VALUES ('t-hyb', 'HYB100', 'off_1', 'zca-1', 'rep', 'https://fb.com/1', 'cap', 4, 99999, 'collecting', 20, 0, '["like","share"]', 'video')`
+        required_actions, post_type, engine)
+       VALUES ('t-hyb', 'HYB100', 'off_1', 'zca-1', 'https://fb.com/1', 'cap', 4, 99999, 'collecting', 20, 0, '["like","share"]', 'video', 'hybrid')`
     ).run();
     db.prepare(
       `INSERT INTO task_member_progress
@@ -420,10 +429,10 @@ describe('Task-proof Web UI API (Step 12)', () => {
 
     // Legacy / SIFT completed task (no task_member_progress rows)
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count,
-        required_actions, post_type)
-       VALUES ('t-sift', 'SFT100', 'off_1', 'zca-1', 'rep', 'https://fb.com/2', 'cap', 4, 99999, 'completed', 10, 0, '["like"]', 'image')`
+        required_actions, post_type, engine)
+       VALUES ('t-sift', 'SFT100', 'off_1', 'zca-1', 'https://fb.com/2', 'cap', 4, 99999, 'completed', 10, 0, '["like"]', 'image', 'sift')`
     ).run();
     db.prepare(
       `INSERT INTO submissions (id, task_id, uid_from, display_name, image_url, match_score, created_at, proof_origin)

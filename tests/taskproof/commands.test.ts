@@ -79,10 +79,10 @@ function createdTask(overrides: Record<string, unknown> = {}) {
     short_code: 'ABC123',
     official_chat_id: 'group_task',
     zca_group_id: 'zca-1',
-    report_group_id: 'rep',
     required_count: 1,
     deadline: Date.UTC(2026, 8, 19, 11, 0, 0),
     status: 'collecting' as const,
+    engine: 'hybrid' as const,
     ...overrides,
   };
 }
@@ -291,7 +291,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
   describe('/task fields', () => {
     it('accepts any field order', () => {
       const inbound = textMessage(
-        '/task HanChot: 19/09/2026 18:00 Caption: hello Link: https://example.com/a SoLuong: 4 BaoCao: report_1'
+        '/task HanChot: 19/09/2026 18:00 Caption: hello Link: https://example.com/a SoLuong: 4'
       );
       const parsed = parseTaskproofCommand(inbound);
       expect(parsed.ok).toBe(true);
@@ -299,7 +299,6 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
         expect(parsed.fields.link).toBe('https://example.com/a');
         expect(parsed.fields.caption).toBe('hello');
         expect(parsed.fields.requiredCount).toBe(4);
-        expect(parsed.fields.reportGroupId).toBe('report_1');
         expect(parsed.fields.deadlineUtcMs).toBe(Date.UTC(2026, 8, 19, 11, 0, 0));
       }
     });
@@ -309,25 +308,22 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
 - Link: https://example.com/b
 * Caption: bullet caption
 • SoLuong: 2
-1. HanChot: 2026-09-19 18:00
-+ BaoCao: g_report`);
+1. HanChot: 2026-09-19 18:00`);
       const parsed = parseTaskproofCommand(inbound);
       expect(parsed.ok).toBe(true);
       if (parsed.ok && parsed.command === 'task') {
         expect(parsed.fields.link).toBe('https://example.com/b');
         expect(parsed.fields.caption).toBe('bullet caption');
         expect(parsed.fields.requiredCount).toBe(2);
-        expect(parsed.fields.reportGroupId).toBe('g_report');
       }
     });
 
-    it('defaults SoLuong and BaoCao when omitted', () => {
+    it('defaults SoLuong when omitted', () => {
       const inbound = textMessage(TASK_BASE);
       const parsed = parseTaskproofCommand(inbound);
       expect(parsed.ok).toBe(true);
       if (parsed.ok && parsed.command === 'task') {
         expect(parsed.fields.requiredCount).toBeNull();
-        expect(parsed.fields.reportGroupId).toBe('');
       }
     });
 
@@ -490,9 +486,9 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
     it('looks up by exact short_code, not UUID prefix', () => {
       const uuid = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
       db.prepare(
-        `INSERT INTO tasks (id, short_code, official_chat_id, report_group_id,
+        `INSERT INTO tasks (id, short_code, official_chat_id,
           link, reference_text, required_count, deadline, status, created_at)
-         VALUES (?, ?, 'off_1', 'rep_1', 'https://x', 'c', 1, 0, 'collecting', 0)`
+         VALUES (?, ?, 'off_1', 'https://x', 'c', 1, 0, 'collecting', 0)`
       ).run(uuid, 'ABC123');
 
       expect(getTaskByExactShortCode(db, 'ABC123')?.id).toBe(uuid);
@@ -675,7 +671,6 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
             short_code: 'ABC123',
             official_chat_id: 'group_task',
             zca_group_id: null,
-            report_group_id: 'rep',
             link: 'https://facebook.com/posts/abc',
             reference_text: 'cap',
             required_count: 2,
@@ -693,7 +688,6 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
             short_code: 'DONE01',
             official_chat_id: 'group_task',
             zca_group_id: 'zca-1',
-            report_group_id: 'rep',
             link: 'https://facebook.com/posts/done',
             reference_text: 'cap',
             required_count: 2,
@@ -891,6 +885,43 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
       expect(insertTask.mock.calls[0][0].requiredActions).toEqual(['like', 'cmt', 'share']);
       expect(insertTask.mock.calls[0][0].postType).toBe('video');
       expect(insertTask.mock.calls[0][0].postTypeLocked).toBe(false);
+    });
+
+    it('lets /task choose sift or hybrid at creation and skips actions question for sift', async () => {
+      const sendMessage = vi.fn().mockResolvedValue({});
+      const insertTask = vi.fn().mockReturnValue(createdTask({ engine: 'sift', required_count: 12 }));
+      const fb = 'https://www.facebook.com/share/p/sift-create/';
+      const deps = {
+        sendMessage,
+        insertTask,
+        ensureListening: async () => ({ status: 200, state: 'listening' as const, raw: {} }),
+        getAdminChatId: () => ADMIN,
+        listLinkedGroups: () => ONE_GROUP,
+        now: () => 5_000,
+        downloadSampleImage: async () => SAMPLE_PNG,
+      };
+      await handleTaskproofCommand(adminMessage(`/task ${fb} sift`), deps);
+      expect(sendMessage.mock.calls[0][1]).toBe(sampleAskReply(null, 'sift'));
+      await handleTaskproofCommand(
+        inboundFrom({
+          event_name: 'message.image.received',
+          message: {
+            photo: 'https://cdn.example/sift.png',
+            chat: { id: ADMIN, chat_type: 'PRIVATE' },
+            from: { id: ADMIN },
+          },
+        }),
+        deps
+      );
+      await handleTaskproofCommand(adminMessage('1'), deps);
+      expect(insertTask).toHaveBeenCalledOnce();
+      expect(insertTask.mock.calls[0][0].engine).toBe('sift');
+
+      sendMessage.mockClear();
+      insertTask.mockClear();
+      setTaskproofSetting('taskproof_engine', 'sift', db);
+      await handleTaskproofCommand(adminMessage(`/task https://www.facebook.com/share/p/hyb-create/ hybrid like`), deps);
+      expect(sendMessage.mock.calls[0][1]).toBe(sampleAskReply(['like'], 'hybrid'));
     });
 
     it('keeps a typed caption when a later sample photo arrives', async () => {

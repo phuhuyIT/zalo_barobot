@@ -1,6 +1,6 @@
 /**
  * Việc cần làm trên một task: like, cmt, share.
- * Cờ viết tắt và chữ Việt không dấu. Không đụng Caption / SoLuong / HanChot / BaoCao.
+ * Cờ viết tắt và chữ Việt không dấu. Không đụng Caption / SoLuong / HanChot.
  */
 
 export type ActionType = 'like' | 'cmt' | 'share';
@@ -9,6 +9,8 @@ export interface ParsedTaskSpec {
   actions: ActionType[];
   /** undefined = chưa nói ảnh hay video. */
   postType?: 'image' | 'video';
+  /** undefined = dùng mặc định hiện tại khi tạo task. */
+  engine?: 'hybrid' | 'sift';
 }
 
 export const ACTION_LABELS: Record<ActionType, string> = {
@@ -94,9 +96,17 @@ export function parseTaskSpec(input: string): ParsedTaskSpec {
     if (/\b(share|chia se|cs)\b/.test(normalized)) actionSet.add('share');
   }
 
+  let engine: 'hybrid' | 'sift' | undefined;
+  if (/\bsift\b/.test(normalized)) {
+    engine = 'sift';
+  } else if (/\bhybrid\b/.test(normalized)) {
+    engine = 'hybrid';
+  }
+
   return {
     actions: Array.from(actionSet),
     postType,
+    ...(engine ? { engine } : {}),
   };
 }
 

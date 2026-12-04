@@ -5,6 +5,9 @@
 
 import fs from 'node:fs/promises';
 import sharp from 'sharp';
+import { peekDatabase } from '../../store';
+import { getTaskproofSetting } from '../records/settings';
+import { peekWorkerDatabase } from '../records/store';
 import { configureSharpLimits } from '../sharpConfig';
 import {
   defaultGeminiKeyPool,
@@ -16,7 +19,15 @@ import { buildProofPrompt } from './proofPrompt';
 
 configureSharpLimits();
 
-const MODEL = 'gemini-3.5-flash-lite';
+export const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
+export function resolveGeminiModel(override?: string): string {
+  const explicit = (override || '').trim();
+  if (explicit) return explicit;
+  const db = peekWorkerDatabase() ?? peekDatabase();
+  if (!db) return DEFAULT_GEMINI_MODEL;
+  return getTaskproofSetting('gemini_model', db) || DEFAULT_GEMINI_MODEL;
+}
 const GEMINI_FETCH_TIMEOUT_MS = 30_000;
 /** Một JPEG 768px. Trần để task đã đóng không giữ buffer mãi trên Railway 512MB. */
 const SAMPLE_CACHE_MAX = 32;
@@ -244,9 +255,10 @@ async function callWithRetry<T>(fn: () => Promise<T>, maxRetries = 2): Promise<T
   }
 }
 
-async function generateJson(parts: unknown[]): Promise<unknown> {
+async function generateJson(parts: unknown[], modelOverride?: string): Promise<unknown> {
   const configuredCount = getGeminiApiKeys().length;
   if (configuredCount === 0) throw new GeminiConfigError('GEMINI_API_KEY missing');
+  const model = resolveGeminiModel(modelOverride);
 
   return withGeminiSlot(async () => {
     let includeThinkingOff = true;
@@ -267,7 +279,7 @@ async function generateJson(parts: unknown[]): Promise<unknown> {
       let response: Response;
       try {
         response = await fetch(
-          `https://generativelanguage.googleapis.com/v1beta/models/${MODEL}:generateContent?key=${encodeURIComponent(acquired.key)}`,
+          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(acquired.key)}`,
           {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -348,14 +360,17 @@ function jpegPart(buf: Buffer): { inlineData: { mimeType: string; data: string }
   return { inlineData: { mimeType: 'image/jpeg', data: buf.toString('base64') } };
 }
 
-export async function analyzeSamplePost(sampleJpeg: Buffer): Promise<SamplePostMeta> {
+export async function analyzeSamplePost(sampleJpeg: Buffer, model?: string): Promise<SamplePostMeta> {
   return callWithRetry(async () => {
-    const parsed = (await generateJson([
-      jpegPart(sampleJpeg),
-      {
-        text: 'Extract the Facebook Page/Author name, first 150 chars of caption, and whether this post is a video/Reels post. Return JSON {"page_name":"","caption_excerpt":"","is_video_post":false}.',
-      },
-    ])) as Partial<SamplePostMeta>;
+    const parsed = (await generateJson(
+      [
+        jpegPart(sampleJpeg),
+        {
+          text: 'Extract the Facebook Page/Author name, first 150 chars of caption, and whether this post is a video/Reels post. Return JSON {"page_name":"","caption_excerpt":"","is_video_post":false}.',
+        },
+      ],
+      model
+    )) as Partial<SamplePostMeta>;
     return {
       page_name: String(parsed.page_name || ''),
       caption_excerpt: String(parsed.caption_excerpt || ''),
@@ -372,15 +387,15 @@ export async function analyzeProofAgainstSample(params: {
   requiredActions?: Array<'like' | 'cmt' | 'share'>;
   expectedPageName?: string;
   senderName?: string;
+  model?: string;
 }): Promise<ProofAnalysis> {
   const prompt = buildProofPrompt(params);
 
   return callWithRetry(async () => {
-    const parsed = (await generateJson([
-      jpegPart(params.sampleJpeg),
-      jpegPart(params.proofJpeg),
-      { text: prompt },
-    ])) as Partial<ProofAnalysis>;
+    const parsed = (await generateJson(
+      [jpegPart(params.sampleJpeg), jpegPart(params.proofJpeg), { text: prompt }],
+      params.model
+    )) as Partial<ProofAnalysis>;
     return normalizeProofAnalysis(parsed);
   });
 }

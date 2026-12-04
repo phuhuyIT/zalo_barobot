@@ -31,18 +31,16 @@ function insertTask(
     status?: string;
     reportedAt?: number | null;
     official?: string;
-    report?: string;
   }
 ): void {
   db.prepare(
-    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+    `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
       link, reference_text, required_count, deadline, status, created_at, remind_count, reported_at)
-     VALUES (?, ?, ?, 'zca-1', ?, 'https://post.example/a', 'Caption demo', 2, 1, ?, 1, 0, ?)`
+     VALUES (?, ?, ?, 'zca-1', 'https://post.example/a', 'Caption demo', 2, 1, ?, 1, 0, ?)`
   ).run(
     opts.id,
     opts.code,
     opts.official || 'off_group',
-    opts.report || 'report_group',
     opts.status || 'completed',
     opts.reportedAt === undefined ? null : opts.reportedAt
   );
@@ -131,7 +129,7 @@ describe('T6 completion report (Step 10)', () => {
 
   it('sends proof photos to the admin 1-1 chat and not a group', async () => {
     const db = openDb();
-    insertTask(db, { id: 't2', code: 'FB001', official: 'off_group', report: 'report_group' });
+    insertTask(db, { id: 't2', code: 'FB001', official: 'off_group' });
     insertSub(db, {
       id: 's-fb',
       taskId: 't2',
@@ -170,7 +168,7 @@ describe('T6 completion report (Step 10)', () => {
 
   it('does not report when admin_official_chat_id is empty', async () => {
     const db = openDb();
-    insertTask(db, { id: 't-noadmin', code: 'NOADM1', official: 'off_group', report: 'report_group' });
+    insertTask(db, { id: 't-noadmin', code: 'NOADM1', official: 'off_group' });
     insertSub(db, {
       id: 's-noadmin',
       taskId: 't-noadmin',

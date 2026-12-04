@@ -6,14 +6,15 @@
 export type VerificationEngineMode = 'hybrid' | 'sift';
 
 export const SIFT_FALLBACK_NOTE = [
-  'SIFT chỉ kiểm tra ảnh có đúng bài viết hay không.',
-  'Không đánh giá Like, Bình luận, hay Chia sẻ.',
-  'Task đang mở vẫn lưu yêu cầu hành động nhưng không kiểm tra.',
-  'Một ảnh khớp là hoàn thành, kể cả thành viên mới gửi một trong hai ảnh.',
+  'Mặc định cho task mới là SIFT.',
+  'SIFT chỉ kiểm tra ảnh có đúng bài viết hay không, không đánh giá Like, Bình luận, hay Chia sẻ.',
+  'Task đã tạo trước đó vẫn giữ nguyên engine lúc tạo.',
 ].join(' ');
 
 export function formatEngineReply(mode: VerificationEngineMode, changed: boolean): string {
-  const line = changed ? `Đã chuyển engine sang ${mode}.` : `Engine hiện tại: ${mode}.`;
+  const line = changed
+    ? `Đã đặt engine mặc định cho task mới sang ${mode}.`
+    : `Engine mặc định hiện tại cho task mới: ${mode}.`;
   if (mode === 'sift' && changed) return `${line}\n${SIFT_FALLBACK_NOTE}`;
   return line;
 }

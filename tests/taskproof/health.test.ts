@@ -19,9 +19,9 @@ describe('worker health notify (Step 11)', () => {
   it('notifies admin when the worker is down and linked open tasks exist', async () => {
     const db = openDb();
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count)
-       VALUES ('t1', 'OPN001', 'off', 'zca-1', 'rep', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
+       VALUES ('t1', 'OPN001', 'off', 'zca-1', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
     ).run();
 
     const sendMessage = vi.fn().mockResolvedValue({});
@@ -44,9 +44,9 @@ describe('worker health notify (Step 11)', () => {
   it('does not notify when there are no linked open tasks', async () => {
     const db = openDb();
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count)
-       VALUES ('t1', 'UNL001', 'off', NULL, 'rep', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
+       VALUES ('t1', 'UNL001', 'off', NULL, 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
     ).run();
     const sendMessage = vi.fn();
     const result = await notifyIfWorkerDownWithOpenTasks(db, {
@@ -63,9 +63,9 @@ describe('worker health notify (Step 11)', () => {
   it('does not notify when the worker is up', async () => {
     const db = openDb();
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count)
-       VALUES ('t1', 'OPN001', 'off', 'zca-1', 'rep', 'https://x', 'c', 1, 1, 'overdue', 1, 0)`
+       VALUES ('t1', 'OPN001', 'off', 'zca-1', 'https://x', 'c', 1, 1, 'overdue', 1, 0)`
     ).run();
     const sendMessage = vi.fn();
     const result = await notifyIfWorkerDownWithOpenTasks(db, {
@@ -82,9 +82,9 @@ describe('worker health notify (Step 11)', () => {
   it('throttles repeat alerts', async () => {
     const db = openDb();
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at, remind_count)
-       VALUES ('t1', 'OPN001', 'off', 'zca-1', 'rep', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
+       VALUES ('t1', 'OPN001', 'off', 'zca-1', 'https://x', 'c', 1, 1, 'collecting', 1, 0)`
     ).run();
     const sendMessage = vi.fn().mockResolvedValue({});
     const stamp = { value: 0 };

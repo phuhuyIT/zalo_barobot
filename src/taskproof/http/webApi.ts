@@ -69,6 +69,10 @@ function coerceUiSetting(key: TaskproofSettingKey, value: unknown): TaskproofSet
     if (!limits) return n;
     return Math.min(limits.max, Math.max(limits.min, n));
   }
+  if (key === 'gemini_model') {
+    const trimmed = String(value ?? '').trim();
+    return trimmed || TASKPROOF_SETTING_DEFAULTS.gemini_model;
+  }
   return String(value ?? '').trim();
 }
 

@@ -32,7 +32,6 @@ export interface UnreportedTask {
   id: string;
   short_code: string;
   official_chat_id: string;
-  report_group_id: string;
   link: string;
   reference_text: string;
   required_count: number;
@@ -91,7 +90,7 @@ export function listUnreportedCompletedTasks(
     if (taskId) {
       return db
         .prepare(
-          `SELECT id, short_code, official_chat_id, report_group_id, link, reference_text, required_count
+          `SELECT id, short_code, official_chat_id, link, reference_text, required_count
            FROM tasks
            WHERE status = 'completed' AND reported_at IS NULL AND id = ?
            ORDER BY created_at ASC`
@@ -100,7 +99,7 @@ export function listUnreportedCompletedTasks(
     }
     return db
       .prepare(
-        `SELECT id, short_code, official_chat_id, report_group_id, link, reference_text, required_count
+        `SELECT id, short_code, official_chat_id, link, reference_text, required_count
          FROM tasks
          WHERE status = 'completed' AND reported_at IS NULL
          ORDER BY created_at ASC`

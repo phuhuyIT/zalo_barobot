@@ -39,10 +39,10 @@ const COMMAND_NAMES: TaskproofCommandName[] = [
   'quet',
 ];
 
-type FieldLabel = 'Link' | 'Caption' | 'SoLuong' | 'HanChot' | 'BaoCao';
+type FieldLabel = 'Link' | 'Caption' | 'SoLuong' | 'HanChot';
 
 const FIELD_PATTERN =
-  '(?:Link|Caption|So\\s*Luong|Số\\s*Lượng|SoLuong|Han\\s*Chot|Hạn\\s*Chót|HanChot|Bao\\s*Cao|Báo\\s*Cáo|BaoCao)';
+  '(?:Link|Caption|So\\s*Luong|Số\\s*Lượng|SoLuong|Han\\s*Chot|Hạn\\s*Chót|HanChot)';
 
 const FIELD_RE = new RegExp(
   `(?:^|[\\s\\n\\r])(?:[-*•+]\\s*)?(?:\\d+[.)]\\s*)?(${FIELD_PATTERN})\\s*[:=]`,
@@ -60,7 +60,6 @@ function canonicalFieldLabel(raw: string): FieldLabel | null {
   if (norm === 'caption') return 'Caption';
   if (norm === 'soluong') return 'SoLuong';
   if (norm === 'hanchot') return 'HanChot';
-  if (norm === 'baocao') return 'BaoCao';
   return null;
 }
 
@@ -268,6 +267,7 @@ function withActionSpec(
     actions: askIfMissing ? actions : (actions ?? ['like']),
     postType,
     postTypeLocked: locked,
+    ...(spec.engine ? { engine: spec.engine } : {}),
   };
 }
 
@@ -277,9 +277,8 @@ function parseTaskFields(rest: string, inbound: WebhookInbound): ParseCommandRes
   const labeledCaption = (labeled.Caption || '').trim();
   const deadlineRaw = (labeled.HanChot || '').trim();
   const soLuongRaw = (labeled.SoLuong || '').trim();
-  const reportGroupId = (labeled.BaoCao || '').trim();
   const hasOldFields = Boolean(
-    labeled.Caption || labeled.Link || labeled.SoLuong || labeled.HanChot || labeled.BaoCao
+    labeled.Caption || labeled.Link || labeled.SoLuong || labeled.HanChot
   );
 
   const facebookUrl =
@@ -312,7 +311,6 @@ function parseTaskFields(rest: string, inbound: WebhookInbound): ParseCommandRes
         caption: labeledCaption,
         requiredCount: soLuong.value,
         deadlineUtcMs: deadline.value,
-        reportGroupId,
         needsSampleImage: false,
       },
       false
@@ -328,7 +326,6 @@ function parseTaskFields(rest: string, inbound: WebhookInbound): ParseCommandRes
         caption: '',
         requiredCount: soLuong.value,
         deadlineUtcMs: deadline.value,
-        reportGroupId,
         needsSampleImage: true,
       },
       true

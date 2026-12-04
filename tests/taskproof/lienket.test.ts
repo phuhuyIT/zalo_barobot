@@ -101,9 +101,9 @@ describe('task-proof /lienket (Step 6)', () => {
   it('method A: next non-command group message captures threadId and fills tasks', async () => {
     const db = openDb();
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at)
-       VALUES ('t1', 'ABC123', 'off_group', NULL, 'rep', 'https://x', 'cap', 1, 0, 'collecting', 0)`
+       VALUES ('t1', 'ABC123', 'off_group', NULL, 'https://x', 'cap', 1, 0, 'collecting', 0)`
     ).run();
 
     const linkResults: Array<Record<string, unknown>> = [];
@@ -199,9 +199,9 @@ describe('task-proof /lienket (Step 6)', () => {
     expect(shouldScoreZcaGroup(db, 'zgr-known')).toBe(false);
 
     db.prepare(
-      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id, report_group_id,
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
         link, reference_text, required_count, deadline, status, created_at)
-       VALUES ('t1', 'ABC123', 'off', 'zgr-known', 'rep', 'https://x', 'c', 1, 0, 'collecting', 0)`
+       VALUES ('t1', 'ABC123', 'off', 'zgr-known', 'https://x', 'c', 1, 0, 'collecting', 0)`
     ).run();
     expect(shouldScoreZcaGroup(db, 'zgr-known')).toBe(true);
 

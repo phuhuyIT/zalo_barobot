@@ -34,7 +34,6 @@ const FIELDS = {
   caption: 'Caption here',
   requiredCount: 2,
   deadlineUtcMs: Date.UTC(2026, 8, 19, 11, 0, 0),
-  reportGroupId: '',
 };
 
 describe('task-proof 1-1 group picker', () => {
@@ -80,10 +79,10 @@ describe('task-proof 1-1 group picker', () => {
         short_code: 'ABC123',
         official_chat_id: 'g_a',
         zca_group_id: 'z_a',
-        report_group_id: 'rep',
         required_count: 2,
         deadline: FIELDS.deadlineUtcMs,
         status: 'collecting',
+        engine: 'hybrid' as const,
       }),
       ensureListening: async () => ({ status: 200, state: 'listening', raw: {} }),
     });

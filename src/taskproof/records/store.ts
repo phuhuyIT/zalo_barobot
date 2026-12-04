@@ -42,7 +42,6 @@ export function initTaskproofTables(database: Database.Database): void {
       short_code TEXT NOT NULL UNIQUE,
       official_chat_id TEXT NOT NULL,
       zca_group_id TEXT,
-      report_group_id TEXT NOT NULL,
       link TEXT NOT NULL,
       reference_text TEXT NOT NULL,
       required_count INTEGER NOT NULL,
@@ -57,7 +56,8 @@ export function initTaskproofTables(database: Database.Database): void {
       post_type TEXT NOT NULL DEFAULT 'image',
       post_type_locked INTEGER NOT NULL DEFAULT 0,
       required_actions TEXT NOT NULL DEFAULT '["like"]',
-      sample_meta TEXT
+      sample_meta TEXT,
+      engine TEXT NOT NULL DEFAULT 'hybrid'
     );
 
     CREATE INDEX IF NOT EXISTS idx_tasks_open ON tasks(status);
@@ -117,7 +117,6 @@ export function initTaskproofTables(database: Database.Database): void {
       reference_text TEXT NOT NULL,
       required_count INTEGER,
       deadline INTEGER NOT NULL,
-      report_group_id TEXT NOT NULL DEFAULT '',
       groups_json TEXT NOT NULL,
       created_at INTEGER NOT NULL,
       expires_at INTEGER NOT NULL,
@@ -125,7 +124,8 @@ export function initTaskproofTables(database: Database.Database): void {
       chosen_official_chat_id TEXT,
       required_actions TEXT,
       post_type TEXT,
-      post_type_locked INTEGER NOT NULL DEFAULT 0
+      post_type_locked INTEGER NOT NULL DEFAULT 0,
+      engine TEXT
     );
     CREATE INDEX IF NOT EXISTS idx_task_group_picks_admin
       ON task_group_picks(admin_chat_id, created_at);
@@ -135,7 +135,6 @@ export function initTaskproofTables(database: Database.Database): void {
       link TEXT NOT NULL,
       required_count INTEGER,
       deadline INTEGER NOT NULL,
-      report_group_id TEXT NOT NULL DEFAULT '',
       caption TEXT NOT NULL DEFAULT '',
       image_path TEXT NOT NULL DEFAULT '',
       photo_url TEXT NOT NULL DEFAULT '',
@@ -143,7 +142,8 @@ export function initTaskproofTables(database: Database.Database): void {
       expires_at INTEGER NOT NULL,
       required_actions TEXT,
       post_type TEXT,
-      post_type_locked INTEGER NOT NULL DEFAULT 0
+      post_type_locked INTEGER NOT NULL DEFAULT 0,
+      engine TEXT
     );
 
     CREATE TABLE IF NOT EXISTS task_member_progress (
@@ -170,6 +170,7 @@ export function initTaskproofTables(database: Database.Database): void {
   ensureSubmissionV2Columns(database);
   ensurePickV2Columns(database);
   ensureTaskSamplePath(database);
+  dropLegacyReportGroupColumns(database);
   database.exec(`
     DROP INDEX IF EXISTS idx_tasks_short_code;
     CREATE INDEX IF NOT EXISTS idx_submissions_task_uid ON submissions(task_id, uid_from);
@@ -232,6 +233,7 @@ export function ensureTaskV2Columns(database: Database.Database): void {
     ['post_type_locked', 'post_type_locked INTEGER NOT NULL DEFAULT 0'],
     ['required_actions', `required_actions TEXT NOT NULL DEFAULT '["like"]'`],
     ['sample_meta', 'sample_meta TEXT'],
+    ['engine', `engine TEXT NOT NULL DEFAULT 'hybrid'`],
   ]);
 }
 
@@ -250,12 +252,22 @@ function ensurePickActionColumns(database: Database.Database, table: string): vo
     ['required_actions', 'required_actions TEXT'],
     ['post_type', 'post_type TEXT'],
     ['post_type_locked', 'post_type_locked INTEGER NOT NULL DEFAULT 0'],
+    ['engine', 'engine TEXT'],
   ]);
 }
 
 export function ensurePickV2Columns(database: Database.Database): void {
   ensurePickActionColumns(database, 'task_group_picks');
   ensurePickActionColumns(database, 'task_sample_pending');
+}
+
+export function dropLegacyReportGroupColumns(database: Database.Database): void {
+  for (const table of ['tasks', 'task_group_picks', 'task_sample_pending'] as const) {
+    if (columnNames(database, table).has('report_group_id')) {
+      database.exec(`ALTER TABLE ${table} DROP COLUMN report_group_id`);
+    }
+  }
+  database.prepare(`DELETE FROM taskproof_settings WHERE key = 'default_report_group_id'`).run();
 }
 
 function submissionsCreateSql(database: Database.Database): string {

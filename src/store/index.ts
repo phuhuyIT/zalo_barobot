@@ -63,6 +63,10 @@ export function setDatabase(customDb: Database.Database | null): void {
   db = customDb;
 }
 
+export function peekDatabase(): Database.Database | null {
+  return db;
+}
+
 export function resolveDatabasePath(customPath?: string): string {
   return (
     customPath ||

@@ -39,8 +39,11 @@ export const SAMPLE_ASK_REPLY = [
 ].join('\n');
 
 /** Admin gửi một ảnh bài gốc. Kèm hướng dẫn ảnh thành viên phải nộp theo việc đã chọn. */
-export function sampleAskReply(actions: ActionType[] | null): string {
-  if (!actions || actions.length === 0) return SAMPLE_ASK_REPLY;
+export function sampleAskReply(
+  actions: ActionType[] | null,
+  engine?: 'hybrid' | 'sift' | null
+): string {
+  if (engine === 'sift' || !actions || actions.length === 0) return SAMPLE_ASK_REPLY;
   return `${SAMPLE_ASK_REPLY}\n\n${memberProofGuide(actions)}`;
 }
 
@@ -55,7 +58,6 @@ export interface SamplePending {
   link: string;
   requiredCount: number | null;
   deadline: number;
-  reportGroupId: string;
   caption: string;
   imagePath: string;
   photoUrl: string;
@@ -64,6 +66,7 @@ export interface SamplePending {
   requiredActions: ActionType[] | null;
   postType: 'image' | 'video' | null;
   postTypeLocked: boolean;
+  engine: 'hybrid' | 'sift' | null;
 }
 
 interface SampleRow {
@@ -71,7 +74,6 @@ interface SampleRow {
   link: string;
   required_count: number | null;
   deadline: number;
-  report_group_id: string;
   caption: string;
   image_path: string;
   photo_url: string;
@@ -80,6 +82,7 @@ interface SampleRow {
   required_actions: string | null;
   post_type: string | null;
   post_type_locked: number;
+  engine: string | null;
 }
 
 function dbOf(database?: Database.Database): Database.Database {
@@ -87,12 +90,12 @@ function dbOf(database?: Database.Database): Database.Database {
 }
 
 function mapRow(row: SampleRow): SamplePending {
+  const engine = row.engine === 'sift' || row.engine === 'hybrid' ? row.engine : null;
   return {
     adminChatId: row.admin_chat_id,
     link: row.link,
     requiredCount: row.required_count,
     deadline: row.deadline,
-    reportGroupId: row.report_group_id,
     caption: row.caption || '',
     imagePath: row.image_path || '',
     photoUrl: row.photo_url || '',
@@ -101,12 +104,13 @@ function mapRow(row: SampleRow): SamplePending {
     requiredActions: parseActionsJson(row.required_actions),
     postType: row.post_type === 'video' || row.post_type === 'image' ? row.post_type : null,
     postTypeLocked: row.post_type_locked === 1,
+    engine,
   };
 }
 
-const SELECT_PENDING = `SELECT admin_chat_id, link, required_count, deadline, report_group_id,
+const SELECT_PENDING = `SELECT admin_chat_id, link, required_count, deadline,
             caption, image_path, photo_url, created_at, expires_at,
-            required_actions, post_type, post_type_locked
+            required_actions, post_type, post_type_locked, engine
      FROM task_sample_pending WHERE admin_chat_id = ?`;
 
 function deleteFile(filePath: string): void {
@@ -142,11 +146,11 @@ export function saveAwaitingSample(
     link: string;
     requiredCount: number | null;
     deadline: number;
-    reportGroupId: string;
     now?: number;
     requiredActions?: ActionType[] | null;
     postType?: 'image' | 'video' | null;
     postTypeLocked?: boolean;
+    engine?: 'hybrid' | 'sift' | null;
   },
   database?: Database.Database
 ): SamplePending {
@@ -158,30 +162,30 @@ export function saveAwaitingSample(
     input.requiredActions && input.requiredActions.length > 0
       ? JSON.stringify(input.requiredActions)
       : null;
+  const engine = input.engine === 'sift' || input.engine === 'hybrid' ? input.engine : null;
   db.prepare(
     `INSERT INTO task_sample_pending (
-       admin_chat_id, link, required_count, deadline, report_group_id,
+       admin_chat_id, link, required_count, deadline,
        caption, image_path, photo_url, created_at, expires_at,
-       required_actions, post_type, post_type_locked
-     ) VALUES (?, ?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?)`
+       required_actions, post_type, post_type_locked, engine
+     ) VALUES (?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?, ?)`
   ).run(
     input.adminChatId,
     input.link,
     input.requiredCount,
     input.deadline > 0 ? input.deadline : 0,
-    input.reportGroupId || '',
     now,
     expiresAt,
     actions,
     input.postType || null,
-    input.postTypeLocked ? 1 : 0
+    input.postTypeLocked ? 1 : 0,
+    engine
   );
   return {
     adminChatId: input.adminChatId,
     link: input.link,
     requiredCount: input.requiredCount,
     deadline: input.deadline > 0 ? input.deadline : 0,
-    reportGroupId: input.reportGroupId || '',
     caption: '',
     imagePath: '',
     photoUrl: '',
@@ -190,6 +194,7 @@ export function saveAwaitingSample(
     requiredActions: input.requiredActions && input.requiredActions.length > 0 ? input.requiredActions : null,
     postType: input.postType || null,
     postTypeLocked: Boolean(input.postTypeLocked),
+    engine,
   };
 }
 
@@ -199,7 +204,8 @@ export function updatePendingActions(
   postType: 'image' | 'video' | null,
   postTypeLocked: boolean,
   now: number = Date.now(),
-  database?: Database.Database
+  database?: Database.Database,
+  engine?: 'hybrid' | 'sift' | null
 ): SamplePending | null {
   const db = dbOf(database);
   const pending = getOpenSample(adminChatId, now, db);
@@ -207,14 +213,17 @@ export function updatePendingActions(
   const expiresAt = now + SAMPLE_TTL_MS;
   const locked = postTypeLocked || pending.postTypeLocked;
   const nextType = postTypeLocked && postType ? postType : pending.postType || postType;
+  const nextEngine =
+    engine === 'sift' || engine === 'hybrid' ? engine : pending.engine;
   db.prepare(
     `UPDATE task_sample_pending
-     SET required_actions = ?, post_type = ?, post_type_locked = ?, expires_at = ?
+     SET required_actions = ?, post_type = ?, post_type_locked = ?, engine = ?, expires_at = ?
      WHERE admin_chat_id = ?`
   ).run(
     JSON.stringify(actions),
     nextType,
     locked ? 1 : 0,
+    nextEngine,
     expiresAt,
     adminChatId
   );
@@ -353,15 +362,16 @@ export async function recordAdminSampleProof(
   const storedPath = path.join(dir, 'sample.jpg');
   await fsp.writeFile(storedPath, image);
   db.prepare(`UPDATE tasks SET sample_stored_path = ? WHERE id = ?`).run(storedPath, input.taskId);
-  const isHybrid = getTaskproofSetting('taskproof_engine', db) === 'hybrid';
+  const taskMeta = db
+    .prepare(`SELECT post_type_locked, engine FROM tasks WHERE id = ?`)
+    .get(input.taskId) as { post_type_locked: number; engine: string } | undefined;
+  const isHybrid = (taskMeta?.engine || getTaskproofSetting('taskproof_engine', db)) !== 'sift';
   if (isHybrid && geminiApiKey()) {
     try {
       const sampleJpeg = await compressProofJpeg(image).catch(() => image);
-      const meta = await analyzeSamplePost(sampleJpeg);
-      const locked = db
-        .prepare(`SELECT post_type_locked FROM tasks WHERE id = ?`)
-        .get(input.taskId) as { post_type_locked: number } | undefined;
-      if (locked && locked.post_type_locked === 0 && meta.is_video_post) {
+      const model = getTaskproofSetting('gemini_model', db);
+      const meta = await analyzeSamplePost(sampleJpeg, model);
+      if (taskMeta && taskMeta.post_type_locked === 0 && meta.is_video_post) {
         db.prepare(`UPDATE tasks SET post_type = 'video', sample_meta = ? WHERE id = ?`).run(
           JSON.stringify(meta),
           input.taskId

@@ -41,13 +41,13 @@ export interface ParsedTaskFields {
   requiredCount: number | null;
   /** null = default_deadline_offset_ms lúc insert. */
   deadlineUtcMs: number | null;
-  reportGroupId: string;
   /** true: link Facebook chưa có Caption — chờ ảnh mẫu. */
   needsSampleImage?: boolean;
   /** null = chưa chọn, wizard hỏi. */
   actions?: ActionType[] | null;
   postType?: 'image' | 'video';
   postTypeLocked?: boolean;
+  engine?: 'hybrid' | 'sift';
 }
 
 export type ParseCommandResult =
