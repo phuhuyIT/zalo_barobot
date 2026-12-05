@@ -49,7 +49,12 @@ import {
   planReminder,
   ReminderKind,
 } from './reminders';
-import { ingestProofImage, ProofIngestDeps, ProofIngestResult } from './proofIngest';
+import {
+  alreadyProcessedMessage,
+  ingestProofImage,
+  ProofIngestDeps,
+  ProofIngestResult,
+} from './proofIngest';
 import { clearAllHybridTimers, releaseIdleHybridState } from './hybridIngest';
 import { ScoreImagePair, setSiftArmed, stopImageMatcher, warmImageMatcher } from './imageMatch';
 import { scanGroupHistoryForTask } from './scanHistory';
@@ -124,6 +129,7 @@ export interface WorkerRuntimeDeps {
   scheduleTimeout?: (fn: () => void, ms: number) => () => void;
   scheduleInterval?: (fn: () => void, ms: number) => () => void;
   scoreImages?: ScoreImagePair;
+  analyzeProof?: ProofIngestDeps['analyzeProof'];
   downloadImage?: (url: string) => Promise<Buffer | null>;
   getProofDir?: () => string;
   kickReport?: (taskId: string) => Promise<unknown>;
@@ -171,6 +177,7 @@ export class WorkerRuntime {
     loginPort: ZcaLoginPort;
     db: Database.Database | null | undefined;
     scoreImages?: ScoreImagePair;
+    analyzeProof?: ProofIngestDeps['analyzeProof'];
     downloadImage?: (url: string) => Promise<Buffer | null>;
     getProofDir: () => string;
     kickReport: (taskId: string) => Promise<unknown>;
@@ -196,8 +203,11 @@ export class WorkerRuntime {
   private readonly knownBotUids = new Map<string, string[]>();
   private listenLock: Promise<void> = Promise.resolve();
   private deadlineTickInFlight = false;
+  private shuttingDown = false;
   private ingestActive = 0;
-  private readonly ingestPending: Array<() => Promise<void>> = [];
+  private readonly activeIngestUsers = new Set<string>();
+  private readonly ingestPending: Array<{ userKey: string | null; run: () => Promise<void> }> = [];
+  private readonly liveRetryTimers = new Map<string, { userKey: string | null; cancel: () => void }>();
 
   constructor(deps: WorkerRuntimeDeps = {}) {
     this.deps = {
@@ -227,6 +237,7 @@ export class WorkerRuntime {
           return () => clearInterval(t);
         }),
       scoreImages: deps.scoreImages,
+      analyzeProof: deps.analyzeProof,
       downloadImage: deps.downloadImage,
       getProofDir: deps.getProofDir ?? getProofDir,
       kickReport: deps.kickReport ?? defaultKickReport,
@@ -329,6 +340,7 @@ export class WorkerRuntime {
   }
 
   private async ensureListeningBody(_taskId?: string): Promise<ListenResult> {
+    this.shuttingDown = false;
     this.syncSiftArmedIfDbReady();
     if (this.loggedIn) {
       this.startMessageLoop();
@@ -461,9 +473,11 @@ export class WorkerRuntime {
 
   /** Dừng toàn bộ listener và timer khi worker tắt. */
   shutdown(): void {
+    this.shuttingDown = true;
     this.clearPendingTimer();
     this.pendingLink = null;
     this.stopDeadlineTimer();
+    this.clearLiveRetries();
     clearAllHybridTimers();
     try {
       this.deps.loginPort.stopMessageLoop?.();
@@ -477,6 +491,13 @@ export class WorkerRuntime {
     }
     this.loggedIn = false;
     this.messageLoopStarted = false;
+  }
+
+  private clearLiveRetries(): void {
+    for (const entry of this.liveRetryTimers.values()) {
+      entry.cancel();
+    }
+    this.liveRetryTimers.clear();
   }
 
   private clearPendingTimer(): void {
@@ -512,6 +533,7 @@ export class WorkerRuntime {
     this.syncSiftArmedIfDbReady();
     if (this.shouldStayOnline()) return false;
     this.stopDeadlineTimer();
+    this.clearLiveRetries();
     if (!this.loggedIn && !this.messageLoopStarted) return false;
 
     console.log('[TaskProofWorker] Không còn task liên kết mở — logout zca-js, dừng listener.');
@@ -655,15 +677,36 @@ export class WorkerRuntime {
     }
 
     console.log(
-      `[TaskProofWorker] Hàng đợi đối chiếu msg=${msg.msgId || ''} group=${msg.threadId} type=${msg.msgType || ''}`
+      `[TaskProofWorker] Hàng đợi đối chiếu msg=${msg.msgId || ''} uid=${msg.uidFrom || ''} group=${msg.threadId} type=${msg.msgType || ''}`
     );
-    const job = this.enqueueIngest(() => this.ingestProof(msg));
+    const userKey = this.memberUserKey(msg.threadId, msg.uidFrom);
+    const job = this.enqueueIngest(() => this.ingestProof(msg), userKey);
     return { linked, proof: true, job };
   }
 
-  private enqueueIngest(job: () => Promise<ProofIngestResult>): Promise<ProofIngestResult> {
+  private memberUserKey(threadId: string, uidFrom?: string): string | null {
+    const clean = stripMemberId(uidFrom || '');
+    const group = (threadId || '').trim();
+    return group && clean ? `${group}:${clean}` : null;
+  }
+
+  private hasPendingProofForMember(zcaGroupId: string, uidFrom: string): boolean {
+    const key = this.memberUserKey(zcaGroupId, uidFrom);
+    if (!key) return false;
+    if (this.activeIngestUsers.has(key)) return true;
+    if (this.ingestPending.some((item) => item.userKey === key)) return true;
+    for (const entry of this.liveRetryTimers.values()) {
+      if (entry.userKey === key) return true;
+    }
+    return false;
+  }
+
+  private enqueueIngest(
+    job: () => Promise<ProofIngestResult>,
+    userKey: string | null = null
+  ): Promise<ProofIngestResult> {
     return new Promise((resolve) => {
-      const wrapped = async () => {
+      const run = async () => {
         try {
           resolve(await job());
         } catch (err: unknown) {
@@ -671,12 +714,12 @@ export class WorkerRuntime {
           resolve({ outcome: 'discarded', reason: text });
         }
       };
-      this.ingestPending.push(wrapped);
+      this.ingestPending.push({ userKey, run });
       this.pumpIngest();
     });
   }
 
-  /** SIFT một ảnh một lúc (~500MB/process). Hybrid gọi Gemini, tối đa 2. */
+  /** SIFT một ảnh một lúc (~500MB/process). Hybrid gọi Gemini, tối đa 2 (tuần tự theo từng người). */
   private ingestLimit(): number {
     const db = this.db();
     if (!db) return 1;
@@ -684,12 +727,19 @@ export class WorkerRuntime {
   }
 
   private pumpIngest(): void {
-    while (this.ingestActive < this.ingestLimit() && this.ingestPending.length > 0) {
-      const next = this.ingestPending.shift();
+    const limit = this.ingestLimit();
+    while (this.ingestActive < limit && this.ingestPending.length > 0) {
+      const idx = this.ingestPending.findIndex(
+        (item) => !item.userKey || !this.activeIngestUsers.has(item.userKey)
+      );
+      if (idx < 0) return;
+      const [next] = this.ingestPending.splice(idx, 1);
       if (!next) return;
       this.ingestActive += 1;
-      void next().finally(() => {
+      if (next.userKey) this.activeIngestUsers.add(next.userKey);
+      void next.run().finally(() => {
         this.ingestActive -= 1;
+        if (next.userKey) this.activeIngestUsers.delete(next.userKey);
         this.pumpIngest();
       });
     }
@@ -699,11 +749,14 @@ export class WorkerRuntime {
     return {
       now: this.deps.now,
       scoreImages: this.deps.scoreImages,
+      analyzeProof: this.deps.analyzeProof,
       downloadImage: this.deps.downloadImage,
       loadSession: () => loadSession(this.deps.getSessionFilePath()),
       proofDir: this.deps.getProofDir(),
       kickReport: this.deps.kickReport,
       excludeUids: getTaskproofExcludeUids(db),
+      hasPendingProofForMember: (zcaGroupId, uidFrom) =>
+        this.hasPendingProofForMember(zcaGroupId, uidFrom),
       sendGroupMention: async (zcaGroupId, uid, displayName, text) => {
         const send = this.deps.loginPort.sendGroupMessage;
         if (!send) return;
@@ -717,10 +770,62 @@ export class WorkerRuntime {
     };
   }
 
-  private async ingestProof(msg: ZcaInboundMessage): Promise<ProofIngestResult> {
+  private scheduleLiveRetry(
+    msg: ZcaInboundMessage,
+    nextAttempt: number,
+    info: { reason: 'fetch_failed' | 'image_match_failed'; retryAfterMs?: number }
+  ): void {
+    const MAX_LIVE_RETRIES = 2;
+    const MAX_LIVE_RETRY_DELAY_MS = 120_000;
+    const msgId = (msg.msgId || '').trim();
+    const threadId = (msg.threadId || '').trim();
+    if (!threadId || !msgId) return;
+    if (info.retryAfterMs !== undefined && info.retryAfterMs > MAX_LIVE_RETRY_DELAY_MS) {
+      console.warn(
+        `[TaskProofWorker] Bỏ retry tự động msg=${msgId} (chờ quá lâu: ${Math.ceil(info.retryAfterMs / 1000)}s)`
+      );
+      return;
+    }
+    const delayMs =
+      info.retryAfterMs !== undefined
+        ? Math.max(2_000, Math.min(MAX_LIVE_RETRY_DELAY_MS, info.retryAfterMs + 500))
+        : info.reason === 'fetch_failed'
+          ? nextAttempt === 1
+            ? 3_000
+            : 8_000
+          : nextAttempt === 1
+            ? 4_000
+            : 10_000;
+    const retryKey = `${threadId}:${msgId}`;
+    const existing = this.liveRetryTimers.get(retryKey);
+    if (existing) existing.cancel();
+    const userKey = this.memberUserKey(threadId, msg.uidFrom);
+    console.log(
+      `[TaskProofWorker] Hẹn thử lại msg=${msgId} uid=${msg.uidFrom || ''} sau ${delayMs}ms (lần ${nextAttempt + 1}/${MAX_LIVE_RETRIES + 1})`
+    );
+    const cancel = this.deps.scheduleTimeout(() => {
+      this.liveRetryTimers.delete(retryKey);
+      if (this.shuttingDown) return;
+      const db = this.db();
+      if (!db || !shouldScoreZcaGroup(db, threadId)) return;
+      if (alreadyProcessedMessage(db, threadId, msgId)) return;
+      void this.enqueueIngest(() => this.ingestProof(msg, nextAttempt), userKey);
+    }, delayMs);
+    this.liveRetryTimers.set(retryKey, { userKey, cancel });
+  }
+
+  private async ingestProof(
+    msg: ZcaInboundMessage,
+    retryAttempt = 0
+  ): Promise<ProofIngestResult> {
+    const MAX_LIVE_RETRIES = 2;
     const db = this.db();
     if (!db) return { outcome: 'skipped', reason: 'no_db' };
     try {
+      let retryInfo: {
+        reason: 'fetch_failed' | 'image_match_failed';
+        retryAfterMs?: number;
+      } | null = null;
       const result = await ingestProofImage(
         db,
         {
@@ -731,13 +836,31 @@ export class WorkerRuntime {
           href: msg.href,
           thumb: msg.thumb,
         },
-        this.proofIngestDeps(db)
+        {
+          ...this.proofIngestDeps(db),
+          onRetryableError: (info) => {
+            retryInfo = info;
+          },
+        }
       );
-      if (result.outcome !== 'recorded') {
+      if (result.outcome === 'recorded') {
+        console.log(
+          `[TaskProofWorker] Ingest recorded ${result.shortCode || result.taskId} uid=${msg.uidFrom || ''} msg=${msg.msgId || ''} closed=${result.closed}`
+        );
+      } else {
         const reason = 'reason' in result ? result.reason : '';
         console.log(
-          `[TaskProofWorker] Ingest ${result.outcome}${reason ? ` ${reason}` : ''} msg=${msg.msgId || ''}`
+          `[TaskProofWorker] Ingest ${result.outcome}${reason ? ` ${reason}` : ''} uid=${msg.uidFrom || ''} msg=${msg.msgId || ''}${retryAttempt > 0 ? ` attempt=${retryAttempt + 1}` : ''}`
         );
+      }
+      if (
+        result.outcome === 'discarded' &&
+        retryInfo &&
+        retryAttempt < MAX_LIVE_RETRIES &&
+        !this.shuttingDown &&
+        shouldScoreZcaGroup(db, msg.threadId)
+      ) {
+        this.scheduleLiveRetry(msg, retryAttempt + 1, retryInfo);
       }
       if (result.outcome === 'recorded' && result.closed) {
         this.maybeStopListening();
@@ -925,12 +1048,14 @@ export class WorkerRuntime {
       {
         ...deps,
         runIngest: (image) =>
-          this.enqueueIngest(() =>
-            ingestProofImage(db, image, deps, {
-              onlyTaskId: taskId,
-              ignoreProcessed: true,
-              skipIfAlreadySubmitted: true,
-            })
+          this.enqueueIngest(
+            () =>
+              ingestProofImage(db, image, deps, {
+                onlyTaskId: taskId,
+                ignoreProcessed: true,
+                skipIfAlreadySubmitted: true,
+              }),
+            this.memberUserKey(image.threadId, image.uidFrom)
           ),
       }
     );

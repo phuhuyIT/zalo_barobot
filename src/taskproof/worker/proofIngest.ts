@@ -62,6 +62,11 @@ export interface ProofIngestDeps {
     displayName: string,
     text: string
   ) => Promise<void>;
+  hasPendingProofForMember?: (zcaGroupId: string, uidFrom: string) => boolean;
+  onRetryableError?: (info: {
+    reason: 'fetch_failed' | 'image_match_failed';
+    retryAfterMs?: number;
+  }) => void;
 }
 
 /** /quet: chỉ chấm một task, cho phép ảnh đã processed dưới ngưỡng. */
@@ -324,6 +329,7 @@ export async function ingestProofImage(
     console.warn(
       `[TaskProofWorker] Tải minh chứng thất bại msg=${msgId} group=${zcaGroupId}`
     );
+    deps.onRetryableError?.({ reason: 'fetch_failed' });
     return { outcome: 'discarded', reason: 'fetch_failed' };
   }
 
@@ -348,6 +354,7 @@ export async function ingestProofImage(
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[TaskProofWorker] Chấm ảnh lỗi (chưa claim, có thể thử lại):', msg);
+    deps.onRetryableError?.({ reason: 'image_match_failed' });
     return { outcome: 'discarded', reason: 'image_match_failed' };
   }
   if (!winner) {

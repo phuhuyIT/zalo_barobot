@@ -17,6 +17,8 @@ import { compressProofJpeg, computeDHashOnly, hammingDistance } from './imageHas
 import {
   analyzeProofAgainstSample,
   evictSampleCache,
+  GeminiConfigError,
+  GeminiQuotaExhaustedError,
   getCompressedSample,
   isPageNameMatch,
   isPermanentGeminiError,
@@ -42,6 +44,7 @@ export type HybridIngestDeps = ProofIngestDeps;
 export interface HybridIngestOptions {
   onlyTaskId?: string;
   ignoreProcessed?: boolean;
+  skipIfAlreadySubmitted?: boolean;
   deferClaimIfNoMatch?: boolean;
 }
 
@@ -67,25 +70,68 @@ function listHybridCandidates(
   db: Database.Database,
   zcaGroupId: string,
   uidFrom: string,
+  cleanUid: string,
   onlyTaskId?: string
 ): HybridTaskRow[] {
   const taskFilter = onlyTaskId ? 't.id = ? AND t.zca_group_id = ?' : 't.zca_group_id = ?';
-  const params = onlyTaskId ? [uidFrom, onlyTaskId, zcaGroupId] : [uidFrom, zcaGroupId];
+  const params = onlyTaskId
+    ? [onlyTaskId, zcaGroupId, uidFrom, cleanUid]
+    : [zcaGroupId, uidFrom, cleanUid];
   return db
     .prepare(
       `SELECT t.id, t.short_code, t.post_type, t.reference_text, t.sample_meta,
               t.required_actions, t.required_count, t.sample_stored_path
        FROM tasks t
-       LEFT JOIN task_member_progress p
-         ON p.task_id = t.id AND p.uid_from = ?
        WHERE ${taskFilter}
          AND t.status IN ('collecting', 'overdue')
          AND t.engine = 'hybrid'
          AND IFNULL(t.sample_stored_path, '') != ''
-         AND COALESCE(p.is_completed, 0) = 0
+         AND NOT EXISTS (
+           SELECT 1 FROM task_member_progress p
+           WHERE p.task_id = t.id
+             AND (p.uid_from = ? OR p.uid_from = ?)
+             AND p.is_completed = 1
+         )
        ORDER BY t.created_at DESC`
     )
     .all(...params) as HybridTaskRow[];
+}
+
+function isMemberCompletedForTask(
+  db: Database.Database,
+  taskId: string,
+  uidFrom: string,
+  cleanUid: string
+): boolean {
+  const row = db
+    .prepare(
+      `SELECT 1 AS ok FROM task_member_progress
+       WHERE task_id = ? AND (uid_from = ? OR uid_from = ?) AND is_completed = 1
+       LIMIT 1`
+    )
+    .get(taskId, uidFrom, cleanUid) as { ok: number } | undefined;
+  return Boolean(row);
+}
+
+function resolveMemberDisplayName(
+  db: Database.Database,
+  zcaGroupId: string,
+  uidFrom: string,
+  cleanUid: string,
+  rawDisplayName?: string
+): string {
+  const direct = (rawDisplayName || '').trim();
+  if (direct && direct !== uidFrom && direct !== cleanUid) return direct;
+  const row = db
+    .prepare(
+      `SELECT display_name FROM group_members_cache
+       WHERE zca_group_id = ? AND (user_id = ? OR user_id = ?)
+       LIMIT 1`
+    )
+    .get(zcaGroupId, uidFrom, cleanUid) as { display_name: string } | undefined;
+  const cached = (row?.display_name || '').trim();
+  if (cached && cached !== uidFrom && cached !== cleanUid) return cached;
+  return direct || uidFrom;
 }
 
 function requiredOf(task: HybridTaskRow): ActionType[] {
@@ -221,7 +267,8 @@ export async function ingestHybridProof(
   if (excludeUids.has(uidFrom) || excludeUids.has(cleanUid)) {
     return { outcome: 'skipped', reason: 'excluded_sender' };
   }
-  observeMember(db, zcaGroupId, uidFrom, image.displayName || uidFrom, now());
+  const displayName = resolveMemberDisplayName(db, zcaGroupId, uidFrom, cleanUid, image.displayName);
+  observeMember(db, zcaGroupId, uidFrom, displayName, now());
   if (!shouldScoreZcaGroup(db, zcaGroupId)) {
     return { outcome: 'skipped', reason: 'unmapped_or_closed' };
   }
@@ -229,7 +276,15 @@ export async function ingestHybridProof(
     return { outcome: 'skipped', reason: 'already_processed' };
   }
 
-  const candidates = listHybridCandidates(db, zcaGroupId, uidFrom, opts.onlyTaskId).filter((row) =>
+  if (
+    opts.skipIfAlreadySubmitted &&
+    opts.onlyTaskId &&
+    isMemberCompletedForTask(db, opts.onlyTaskId, uidFrom, cleanUid)
+  ) {
+    return { outcome: 'skipped', reason: 'already_submitted' };
+  }
+
+  const candidates = listHybridCandidates(db, zcaGroupId, uidFrom, cleanUid, opts.onlyTaskId).filter((row) =>
     fs.existsSync(row.sample_stored_path)
   );
   if (candidates.length === 0) {
@@ -241,7 +296,10 @@ export async function ingestHybridProof(
     session,
     download: deps.downloadImage,
   });
-  if (!downloaded) return { outcome: 'discarded', reason: 'fetch_failed' };
+  if (!downloaded) {
+    deps.onRetryableError?.({ reason: 'fetch_failed' });
+    return { outcome: 'discarded', reason: 'fetch_failed' };
+  }
 
   // Tính dHash trước khi nén JPEG 768px để ảnh trùng bỏ qua bước encode.
   let hashHex: string;
@@ -279,7 +337,7 @@ export async function ingestHybridProof(
     }
     let analysis: ProofAnalysis;
     const expectedPage = expectedPageName(task);
-    const senderName = (image.displayName || '').trim();
+    const senderName = displayName.trim();
     try {
       const sampleJpeg = await getCompressedSample(task.id, task.sample_stored_path);
       const model = getTaskproofSetting('gemini_model', db);
@@ -295,12 +353,18 @@ export async function ingestHybridProof(
       });
     } catch (err: unknown) {
       const permanent = isPermanentGeminiError(err);
+      const configErr = err instanceof GeminiConfigError;
+      const retryAfterMs =
+        err instanceof GeminiQuotaExhaustedError ? err.retryAfterMs : undefined;
       const label = permanent || isTransientGeminiError(err) ? err.message : 'gemini error';
       console.error(
         `[TaskProofWorker] Gemini lỗi (${permanent ? 'claim' : 'chưa claim, có thể thử lại'}):`,
         label
       );
       if (permanent) claimProcessedMessage(db, zcaGroupId, msgId, now());
+      if (!permanent && !configErr) {
+        deps.onRetryableError?.({ reason: 'image_match_failed', retryAfterMs });
+      }
       return { outcome: 'discarded', reason: 'image_match_failed' };
     }
     scored = true;
@@ -332,7 +396,7 @@ export async function ingestHybridProof(
           deps,
           zcaGroupId,
           uidFrom,
-          image.displayName || uidFrom,
+          displayName,
           `${text}\nẢnh vừa gửi không bổ sung phần còn thiếu.`
         );
       }
@@ -346,7 +410,7 @@ export async function ingestHybridProof(
       task,
       uidFrom,
       cleanUid,
-      displayName: image.displayName || uidFrom,
+      displayName,
       imageUrl: downloaded.sourceUrl,
       storedPath,
       hashHex,
@@ -371,7 +435,7 @@ export async function ingestHybridProof(
     writeProofFile(proofDir, task.id, submissionId, proofJpeg);
     claimProcessedMessage(db, zcaGroupId, msgId, now());
     if (saved.isCompleted) {
-      clearMissingTimer(task.id, uidFrom);
+      clearMissingTimer(task.id, cleanUid || uidFrom);
       let closed = false;
       if (saved.totalCompleted >= task.required_count) {
         evictSampleCache(task.id);
@@ -394,7 +458,7 @@ export async function ingestHybridProof(
         closed,
       };
     }
-    scheduleMissing(db, deps, zcaGroupId, uidFrom, image.displayName || uidFrom, task.id);
+    scheduleMissing(db, deps, zcaGroupId, uidFrom, cleanUid, displayName, task.id);
     return {
       outcome: 'recorded',
       taskId: task.id,
@@ -424,7 +488,7 @@ export async function ingestHybridProof(
       deps,
       zcaGroupId,
       uidFrom,
-      image.displayName || uidFrom,
+      displayName,
       missing
         ? `${missing}\nĐã đủ ${GROUP_PROOF_CAP} ảnh, không nhận thêm.`
         : `Đã đủ ${GROUP_PROOF_CAP} ảnh cho bài này. Không nhận thêm ảnh.`
@@ -567,14 +631,16 @@ function scheduleMissing(
   deps: HybridIngestDeps,
   zcaGroupId: string,
   uidFrom: string,
+  cleanUid: string,
   displayName: string,
   taskId: string
 ): void {
-  const key = `${taskId}:${uidFrom}`;
-  clearMissingTimer(taskId, uidFrom);
+  const timerUid = cleanUid || uidFrom;
+  const key = `${taskId}:${timerUid}`;
+  clearMissingTimer(taskId, timerUid);
   const timer = setTimeout(() => {
     missingActionTimers.delete(key);
-    void notifyMissing(db, deps, zcaGroupId, uidFrom, displayName, taskId).catch((err: unknown) => {
+    void notifyMissing(db, deps, zcaGroupId, uidFrom, timerUid, displayName, taskId).catch((err: unknown) => {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn('[TaskProofWorker] notifyMissing lỗi:', msg);
     });
@@ -588,6 +654,7 @@ async function notifyMissing(
   deps: HybridIngestDeps,
   zcaGroupId: string,
   uidFrom: string,
+  cleanUid: string,
   displayName: string,
   taskId: string
 ): Promise<void> {
@@ -597,9 +664,9 @@ async function notifyMissing(
         `SELECT p.has_liked, p.has_commented, p.has_shared, p.is_completed, t.required_actions, t.short_code
          FROM task_member_progress p
          JOIN tasks t ON t.id = p.task_id
-         WHERE p.task_id = ? AND p.uid_from = ? AND t.status IN ('collecting', 'overdue')`
+         WHERE p.task_id = ? AND (p.uid_from = ? OR p.uid_from = ?) AND t.status IN ('collecting', 'overdue')`
       )
-      .get(taskId, uidFrom) as
+      .get(taskId, uidFrom, cleanUid) as
       | {
           has_liked: number;
           has_commented: number;
@@ -610,6 +677,10 @@ async function notifyMissing(
         }
       | undefined;
     if (!latest || latest.is_completed === 1) return;
+    if (deps.hasPendingProofForMember?.(zcaGroupId, uidFrom)) {
+      scheduleMissing(db, deps, zcaGroupId, uidFrom, cleanUid, displayName, taskId);
+      return;
+    }
     const text = formatMissingProofReply({
       shortCode: latest.short_code,
       required: parseActionsJson(latest.required_actions) ?? ['like'],

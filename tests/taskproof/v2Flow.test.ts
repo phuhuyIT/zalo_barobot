@@ -17,7 +17,16 @@ import { DuplicateTaskError, insertNewTask } from '../../src/taskproof/records/t
 import { _resetHybridTimersForTests } from '../../src/taskproof/worker/hybridIngest';
 import { computeDHash, hammingDistance } from '../../src/taskproof/worker/imageHash';
 import { ingestProofImage } from '../../src/taskproof/worker/proofIngest';
-import { isPageNameMatch, normalizeProofAnalysis, ProofAnalysis, resolveGeminiModel } from '../../src/taskproof/worker/geminiVerifier';
+import { WorkerRuntime } from '../../src/taskproof/worker/runtime';
+import { saveSession } from '../../src/taskproof/worker/session';
+import { ZcaLoginPort } from '../../src/taskproof/worker/zcaAdapter';
+import {
+  GeminiQuotaExhaustedError,
+  isPageNameMatch,
+  normalizeProofAnalysis,
+  ProofAnalysis,
+  resolveGeminiModel,
+} from '../../src/taskproof/worker/geminiVerifier';
 
 const FB = 'https://www.facebook.com/page/posts/99';
 
@@ -735,5 +744,265 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
         senderName: 'An',
       })
     );
+  });
+
+  it('serializes same-user simultaneous multi-image bursts and resolves displayName from cache', async () => {
+    const db = openDb();
+    dbs.push(db);
+    setTaskproofSetting('taskproof_engine', 'hybrid', db);
+    const proofDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-burst-'));
+    const sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-burst-sess-'));
+    dirs.push(proofDir, sessionDir);
+    const samplePath = path.join(proofDir, 'sample.png');
+    fs.writeFileSync(samplePath, await pngFrom((x) => (x < 8 ? 20 : 220)));
+    saveSession({ cookie: [], imei: 'i', userAgent: 'ua' }, path.join(sessionDir, 'zca-session.json'));
+
+    db.prepare(
+      `INSERT INTO group_id_map (official_chat_id, zca_group_id, display_name, linked_at)
+       VALUES ('off', 'zgr-1', 'Nhom', 1)`
+    ).run();
+    db.prepare(
+      `INSERT INTO group_members_cache (zca_group_id, user_id, display_name, updated_at)
+       VALUES ('zgr-1', 'u1', 'Nguyễn Văn An', 100)`
+    ).run();
+    const created = insertNewTask(
+      {
+        officialChatId: 'off',
+        link: 'https://www.facebook.com/page/posts/888',
+        referenceText: 'cap',
+        requiredCount: 1,
+        deadlineUtcMs: 99_000,
+        requiredActions: ['like', 'cmt', 'share'],
+        now: 1,
+      },
+      db
+    );
+    db.prepare(`UPDATE tasks SET sample_stored_path = ?, zca_group_id = 'zgr-1' WHERE id = ?`).run(
+      samplePath,
+      created.id
+    );
+
+    const imgLike = await pngFrom((x, y) => ((x >> 2) + (y >> 2)) % 2 === 0 ? 10 : 240);
+    const imgCmt = await pngFrom((x) => (x < 16 ? 30 : 220));
+    const imgShare = await pngFrom((x, y) => (x < 10 ? 220 : y < 16 ? 20 : 180));
+    const imgOtherUser = await pngFrom((x, y) => (x + y < 32 ? 25 : 230));
+
+    const activeByUser = new Map<string, number>();
+    let maxSameUserActive = 0;
+    let totalActive = 0;
+    let maxTotalActive = 0;
+    let releaseU1First!: () => void;
+    const u1FirstGate = new Promise<void>((r) => {
+      releaseU1First = r;
+    });
+    const startedUrls: string[] = [];
+
+    const runtime = new WorkerRuntime({
+      db,
+      loginPort: {
+        login: async () => undefined,
+        loginQR: async () => ({ cookie: [], imei: 'i', userAgent: 'ua' }),
+        logout: () => undefined,
+        stopMessageLoop: () => undefined,
+        startMessageLoop: () => undefined,
+      } as unknown as ZcaLoginPort,
+      now: () => 5_000,
+      getSessionFilePath: () => path.join(sessionDir, 'zca-session.json'),
+      getAdminChatId: () => 'admin',
+      getPublicBaseUrl: () => 'https://example.test',
+      getProofDir: () => proofDir,
+      scheduleInterval: () => () => undefined,
+      kickReport: vi.fn().mockResolvedValue(undefined),
+      downloadImage: async (url) => {
+        startedUrls.push(url);
+        if (url.includes('u1-1')) await u1FirstGate;
+        if (url.includes('u1-1')) return imgLike;
+        if (url.includes('u1-2')) return imgCmt;
+        if (url.includes('u1-3')) return imgShare;
+        return imgOtherUser;
+      },
+      analyzeProof: vi.fn(async (params) => {
+        totalActive += 1;
+        maxTotalActive = Math.max(maxTotalActive, totalActive);
+        const sender = params.senderName || '';
+        const prev = activeByUser.get(sender) || 0;
+        activeByUser.set(sender, prev + 1);
+        maxSameUserActive = Math.max(maxSameUserActive, prev + 1);
+        await new Promise((r) => setTimeout(r, 10));
+        activeByUser.set(sender, (activeByUser.get(sender) || 1) - 1);
+        totalActive -= 1;
+        if (sender === 'Nguyễn Văn An') {
+          const idx = startedUrls.filter((u) => u.includes('u1-')).length;
+          if (idx === 1) return analysis({ has_liked: true });
+          if (idx === 2) return analysis({ has_commented: true });
+          return analysis({ has_shared: true });
+        }
+        return analysis({ has_liked: true });
+      }),
+    });
+    await runtime.ensureListening();
+
+    const msg = (id: string, uid: string, name: string, url: string) =>
+      runtime.handleZcaMessage({
+        threadId: 'zgr-1',
+        isGroup: true,
+        text: '',
+        displayName: name,
+        hasImage: true,
+        msgId: id,
+        uidFrom: uid,
+        href: url,
+      });
+
+    const j1 = msg('m-u1-1', 'u1', '', 'https://cdn.example/u1-1.jpg');
+    const j2 = msg('m-u1-2', 'u1', '', 'https://cdn.example/u1-2.jpg');
+    const j3 = msg('m-u1-3', 'u1', '', 'https://cdn.example/u1-3.jpg');
+    const jOther = msg('m-u2-1', 'u2', 'Binh', 'https://cdn.example/u2-1.jpg');
+
+    await vi.waitFor(() => expect(startedUrls).toContain('https://cdn.example/u2-1.jpg'));
+    expect(startedUrls).not.toContain('https://cdn.example/u1-2.jpg');
+    expect(startedUrls).not.toContain('https://cdn.example/u1-3.jpg');
+
+    releaseU1First();
+    const results = await Promise.all([j1.job, j2.job, j3.job, jOther.job]);
+    expect(maxSameUserActive).toBe(1);
+    expect(maxTotalActive).toBe(2);
+    expect(results[0]).toMatchObject({ outcome: 'recorded', closed: false });
+    expect(results[1]).toMatchObject({ outcome: 'recorded', closed: false });
+    expect(results[2]).toMatchObject({ outcome: 'recorded', closed: true });
+
+    const progress = db
+      .prepare(
+        `SELECT display_name, has_liked, has_commented, has_shared, is_completed
+         FROM task_member_progress WHERE task_id = ? AND uid_from = 'u1'`
+      )
+      .get(created.id);
+    expect(progress).toEqual({
+      display_name: 'Nguyễn Văn An',
+      has_liked: 1,
+      has_commented: 1,
+      has_shared: 1,
+      is_completed: 1,
+    });
+  });
+
+  it('retries transient fetch_failed and Gemini 429 on live multi-image bursts without /quet', async () => {
+    const db = openDb();
+    dbs.push(db);
+    setTaskproofSetting('taskproof_engine', 'hybrid', db);
+    const proofDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-retry-'));
+    const sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-retry-sess-'));
+    dirs.push(proofDir, sessionDir);
+    const samplePath = path.join(proofDir, 'sample.png');
+    fs.writeFileSync(samplePath, await pngFrom((x) => (x < 8 ? 20 : 220)));
+    saveSession({ cookie: [], imei: 'i', userAgent: 'ua' }, path.join(sessionDir, 'zca-session.json'));
+
+    db.prepare(
+      `INSERT INTO group_id_map (official_chat_id, zca_group_id, display_name, linked_at)
+       VALUES ('off', 'zgr-1', 'Nhom', 1)`
+    ).run();
+    const created = insertNewTask(
+      {
+        officialChatId: 'off',
+        link: 'https://www.facebook.com/page/posts/999',
+        referenceText: 'cap',
+        requiredCount: 1,
+        deadlineUtcMs: 99_000,
+        requiredActions: ['like', 'share'],
+        now: 1,
+      },
+      db
+    );
+    db.prepare(`UPDATE tasks SET sample_stored_path = ?, zca_group_id = 'zgr-1' WHERE id = ?`).run(
+      samplePath,
+      created.id
+    );
+
+    const img1 = await pngFrom((x, y) => ((x >> 2) + (y >> 2)) % 2 === 0 ? 10 : 240);
+    const img2 = await pngFrom((x) => (x < 16 ? 240 : 20));
+    let img2FetchCount = 0;
+    let img2GeminiCount = 0;
+    const scheduled: Array<{ fn: () => void; ms: number }> = [];
+
+    const runtime = new WorkerRuntime({
+      db,
+      loginPort: {
+        login: async () => undefined,
+        loginQR: async () => ({ cookie: [], imei: 'i', userAgent: 'ua' }),
+        logout: () => undefined,
+        stopMessageLoop: () => undefined,
+        startMessageLoop: () => undefined,
+      } as unknown as ZcaLoginPort,
+      now: () => 5_000,
+      getSessionFilePath: () => path.join(sessionDir, 'zca-session.json'),
+      getAdminChatId: () => 'admin',
+      getPublicBaseUrl: () => 'https://example.test',
+      getProofDir: () => proofDir,
+      scheduleInterval: () => () => undefined,
+      scheduleTimeout: (fn, ms) => {
+        const entry = { fn, ms };
+        scheduled.push(entry);
+        return () => {
+          const i = scheduled.indexOf(entry);
+          if (i >= 0) scheduled.splice(i, 1);
+        };
+      },
+      kickReport: vi.fn().mockResolvedValue(undefined),
+      downloadImage: async (url) => {
+        if (url.includes('img1')) return img1;
+        img2FetchCount += 1;
+        if (img2FetchCount === 1) return null;
+        return img2;
+      },
+      analyzeProof: vi.fn(async () => {
+        if (img2FetchCount === 0) return analysis({ has_liked: true });
+        img2GeminiCount += 1;
+        if (img2GeminiCount === 1) throw new GeminiQuotaExhaustedError('429 rate limit', 15_000);
+        return analysis({ has_shared: true });
+      }),
+    });
+    await runtime.ensureListening();
+
+    const first = runtime.handleZcaMessage({
+      threadId: 'zgr-1',
+      isGroup: true,
+      text: '',
+      displayName: 'An',
+      hasImage: true,
+      msgId: 'm-1',
+      uidFrom: 'u1',
+      href: 'https://cdn.example/img1.jpg',
+    });
+    const second = runtime.handleZcaMessage({
+      threadId: 'zgr-1',
+      isGroup: true,
+      text: '',
+      displayName: 'An',
+      hasImage: true,
+      msgId: 'm-2',
+      uidFrom: 'u1',
+      href: 'https://cdn.example/img2.jpg',
+    });
+
+    expect(await first.job).toMatchObject({ outcome: 'recorded', closed: false });
+    expect(await second.job).toEqual({ outcome: 'discarded', reason: 'fetch_failed' });
+    expect(scheduled).toHaveLength(1);
+    expect(scheduled[0].ms).toBe(3_000);
+
+    scheduled.shift()?.fn();
+    await vi.waitFor(() => expect(scheduled).toHaveLength(1));
+    expect(scheduled[0].ms).toBe(15_500);
+
+    scheduled.shift()?.fn();
+    await vi.waitFor(() => {
+      const row = db.prepare(`SELECT status FROM tasks WHERE id = ?`).get(created.id) as { status: string };
+      expect(row.status).toBe('completed');
+    });
+    const progress = db
+      .prepare(
+        `SELECT has_liked, has_shared, is_completed FROM task_member_progress WHERE task_id = ? AND uid_from = 'u1'`
+      )
+      .get(created.id);
+    expect(progress).toEqual({ has_liked: 1, has_shared: 1, is_completed: 1 });
   });
 });

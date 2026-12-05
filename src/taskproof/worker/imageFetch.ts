@@ -362,11 +362,17 @@ export async function downloadProofBytes(
   } = {}
 ): Promise<{ buffer: Buffer; sourceUrl: string } | null> {
   const download = opts.download ?? ((url: string) => downloadImageBytes(url, { session: opts.session }));
-  for (const url of [href, thumb]) {
-    const trimmed = (url || '').trim();
-    if (!trimmed || isGifUrl(trimmed)) continue;
-    const buffer = await download(trimmed);
-    if (buffer && buffer.length > 0) return { buffer, sourceUrl: trimmed };
+  const maxPasses = opts.download ? 1 : 2;
+  for (let pass = 0; pass < maxPasses; pass += 1) {
+    if (pass > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    for (const url of [href, thumb]) {
+      const trimmed = (url || '').trim();
+      if (!trimmed || isGifUrl(trimmed)) continue;
+      const buffer = await download(trimmed);
+      if (buffer && buffer.length > 0) return { buffer, sourceUrl: trimmed };
+    }
   }
   return null;
 }
