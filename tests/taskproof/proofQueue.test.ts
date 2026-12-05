@@ -20,7 +20,11 @@ import { ImageScore } from '../../src/taskproof/worker/imageMatch';
 import { ingestProofImage } from '../../src/taskproof/worker/proofIngest';
 import { WorkerRuntime } from '../../src/taskproof/worker/runtime';
 import { saveSession } from '../../src/taskproof/worker/session';
-import { normalizeZcaInbound, ZcaLoginPort } from '../../src/taskproof/worker/zcaAdapter';
+import {
+  normalizeZcaInbound,
+  normalizeZcaInboundList,
+  ZcaLoginPort,
+} from '../../src/taskproof/worker/zcaAdapter';
 
 const PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
@@ -365,6 +369,33 @@ describe('task-proof image queue + file store + quota (Step 9)', () => {
     });
     expect(album.hasImage).toBe(true);
     expect(album.href).toBe('https://zpsocial-f54-org.zadn.vn/file');
+
+    const multiAlbum = normalizeZcaInboundList({
+      type: 1,
+      threadId: 'zgr-1',
+      data: {
+        msgId: '0',
+        realMsgId: 'real-99',
+        uidFrom: 'u1',
+        dName: 'An',
+        msgType: 'chat.photo',
+        content: [
+          { href: 'https://zpsocial-f54-org.zadn.vn/file1.jpg', type: 'photo' },
+          { href: 'https://zpsocial-f54-org.zadn.vn/file2.jpg', type: 'photo' },
+        ],
+      },
+    });
+    expect(multiAlbum).toHaveLength(2);
+    expect(multiAlbum[0]).toMatchObject({
+      hasImage: true,
+      msgId: 'real-99',
+      href: 'https://zpsocial-f54-org.zadn.vn/file1.jpg',
+    });
+    expect(multiAlbum[1]).toMatchObject({
+      hasImage: true,
+      msgId: 'real-99#1',
+      href: 'https://zpsocial-f54-org.zadn.vn/file2.jpg',
+    });
   });
 
   it('treats photo-stal and zadn hosts as Zalo media', () => {

@@ -192,13 +192,17 @@ export function unwrapHistoryPayload(raw: unknown): { groupMsgs: unknown[]; more
 function mapHistoryMessages(groupId: string, ownUid: string, raw: unknown): ZcaHistoryPage {
   const { groupMsgs, more } = unwrapHistoryPayload(raw);
   const cleanOwnUid = String(ownUid || '').trim();
-  const messages = groupMsgs.map((item) => {
-    const inbound = normalizeZcaInbound(new GroupMessage(cleanOwnUid, item as ConstructorParameters<typeof GroupMessage>[1]));
-    if (!inbound.threadId) inbound.threadId = groupId;
-    if (inbound.uidFrom === '0' && cleanOwnUid) {
-      inbound.uidFrom = cleanOwnUid;
+  const messages = groupMsgs.flatMap((item) => {
+    const list = normalizeZcaInboundList(
+      new GroupMessage(cleanOwnUid, item as ConstructorParameters<typeof GroupMessage>[1])
+    );
+    for (const inbound of list) {
+      if (!inbound.threadId) inbound.threadId = groupId;
+      if (inbound.uidFrom === '0' && cleanOwnUid) {
+        inbound.uidFrom = cleanOwnUid;
+      }
     }
-    return inbound;
+    return list;
   });
   return { more, messages };
 }
@@ -301,7 +305,7 @@ function fetchOldGroupMessagesViaWs(
       if (type !== ThreadType.Group) return;
       const mapped = messages
         .filter((m) => String(m.threadId || '') === String(groupId))
-        .map((m) => normalizeZcaInbound(m));
+        .flatMap((m) => normalizeZcaInboundList(m));
       if (mapped.length === 0 && messages.length > 0) return;
       finish(() => resolve({ more: 0, messages: mapped }));
     };
@@ -407,7 +411,7 @@ function mediaFromRecord(rec: Record<string, unknown>): {
   return { href, thumb, contentType };
 }
 
-function extractMedia(content: unknown): { href: string; thumb: string; contentType: string } {
+function extractMediaList(content: unknown): Array<{ href: string; thumb: string; contentType: string }> {
   let data: unknown = content;
   if (typeof data === 'string') {
     const trimmed = data.trim();
@@ -420,21 +424,30 @@ function extractMedia(content: unknown): { href: string; thumb: string; contentT
     }
   }
   if (Array.isArray(data)) {
+    const items: Array<{ href: string; thumb: string; contentType: string }> = [];
     for (const item of data) {
       if (item && typeof item === 'object') {
         const media = mediaFromRecord(item as Record<string, unknown>);
-        if (media.href || media.thumb) return media;
+        if (media.href || media.thumb) items.push(media);
       }
     }
-    return { href: '', thumb: '', contentType: '' };
+    return items;
   }
   if (data && typeof data === 'object') {
-    return mediaFromRecord(data as Record<string, unknown>);
+    const media = mediaFromRecord(data as Record<string, unknown>);
+    return media.href || media.thumb ? [media] : [];
   }
-  return { href: '', thumb: '', contentType: '' };
+  return [];
 }
 
-export function normalizeZcaInbound(message: {
+function validMsgId(value: unknown): string {
+  if (typeof value !== 'string' && typeof value !== 'number') return '';
+  const trimmed = String(value).trim();
+  if (!trimmed || trimmed === '0') return '';
+  return trimmed;
+}
+
+export type ZcaRawInboundMessage = {
   type: number;
   threadId: string;
   data: {
@@ -442,32 +455,30 @@ export function normalizeZcaInbound(message: {
     dName?: string;
     msgId?: string;
     realMsgId?: string;
+    cliMsgId?: string | number;
     uidFrom?: string;
     msgType?: string;
     ts?: string | number;
   };
-}): ZcaInboundMessage {
+};
+
+function buildInboundMessage(
+  message: ZcaRawInboundMessage,
+  media: { href: string; thumb: string; contentType: string },
+  msgId: string
+): ZcaInboundMessage {
   const content = message.data.content;
   const isJsonContent = typeof content === 'string' && /^\s*[[{]/.test(content);
   const text = typeof content === 'string' && !isJsonContent ? content : '';
-  const media = extractMedia(content);
-  if (!media.href && !media.thumb) {
-    const fallback = mediaFromRecord(message.data as Record<string, unknown>);
-    if (fallback.href || fallback.thumb) {
-      media.href = fallback.href;
-      media.thumb = fallback.thumb;
-      if (!media.contentType) media.contentType = fallback.contentType;
-    }
-  }
   const href = media.href;
   const thumb = media.thumb;
   const contentType = media.contentType;
   const msgType = message.data.msgType || '';
   const isGif = /gif/i.test(contentType) || /gif/i.test(msgType) || /\.gif(\?|#|$)/i.test(href);
-  const isPhotoType = /^(?:chat\.)?(?:photo|image)/i.test(msgType) || /(?:photo|image)/i.test(contentType);
   const isLinkType =
     /^(chat\.link|chat\.recommended)$/i.test(msgType) ||
     /^(recommend|link|share)$/i.test(contentType);
+  const isPhotoType = !isLinkType && (/(?:photo|image)/i.test(msgType) || /(?:photo|image)/i.test(contentType));
   const hrefLooksLikeImage = isImageHref(href) || isImageHref(thumb);
   const isLinkCard =
     !isGif &&
@@ -490,7 +501,7 @@ export function normalizeZcaInbound(message: {
     hasImage,
     isLinkCard,
     shareHref: isLinkCard ? href : undefined,
-    msgId: message.data.msgId || message.data.realMsgId || '',
+    msgId,
     uidFrom,
     href: href || undefined,
     thumb: thumb || undefined,
@@ -498,6 +509,35 @@ export function normalizeZcaInbound(message: {
     msgType: msgType || undefined,
     ts: parseZcaTs(message.data.ts) || undefined,
   };
+}
+
+export function normalizeZcaInboundList(message: ZcaRawInboundMessage): ZcaInboundMessage[] {
+  const mediaList = extractMediaList(message.data.content);
+  if (mediaList.length === 0) {
+    const fallback = mediaFromRecord(message.data as Record<string, unknown>);
+    if (fallback.href || fallback.thumb) {
+      mediaList.push(fallback);
+    }
+  }
+  const dataRec = message.data as Record<string, unknown>;
+  const baseMsgId =
+    validMsgId(message.data.msgId) ||
+    validMsgId(message.data.realMsgId) ||
+    validMsgId(dataRec.cliMsgId);
+  if (mediaList.length === 0) {
+    return [buildInboundMessage(message, { href: '', thumb: '', contentType: '' }, baseMsgId)];
+  }
+  return mediaList.map((media, index) =>
+    buildInboundMessage(
+      message,
+      media,
+      index === 0 ? baseMsgId : baseMsgId ? `${baseMsgId}#${index}` : ''
+    )
+  );
+}
+
+export function normalizeZcaInbound(message: ZcaRawInboundMessage): ZcaInboundMessage {
+  return normalizeZcaInboundList(message)[0];
 }
 
 export function createZcaLoginPort(): ZcaLoginPort {
@@ -510,7 +550,9 @@ export function createZcaLoginPort(): ZcaLoginPort {
     wired = true;
     api.listener.on('message', (message) => {
       try {
-        loopHandler?.(normalizeZcaInbound(message));
+        for (const inbound of normalizeZcaInboundList(message)) {
+          loopHandler?.(inbound);
+        }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         console.error('[TaskProofWorker] Lỗi xử lý tin zca-js:', msg);
