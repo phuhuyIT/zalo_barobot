@@ -77,7 +77,7 @@ let active = 0;
 const waiters: Array<() => void> = [];
 
 async function withGeminiSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (active >= 2) {
+  while (active >= 2) {
     await new Promise<void>((resolve) => {
       waiters.push(resolve);
     });
@@ -121,6 +121,8 @@ function rememberSample(taskId: string, jpeg: Buffer): void {
   }
 }
 
+const sampleInFlight = new Map<string, Promise<Buffer>>();
+
 export async function getCompressedSample(taskId: string, sampleStoredPath: string): Promise<Buffer> {
   const cached = sampleJpegCache.get(taskId);
   if (cached) {
@@ -128,14 +130,24 @@ export async function getCompressedSample(taskId: string, sampleStoredPath: stri
     sampleJpegCache.set(taskId, cached);
     return cached;
   }
-  const rawBuffer = await fs.readFile(sampleStoredPath);
-  const compressed = await sharp(rawBuffer, { failOn: 'none', animated: false })
-    .rotate()
-    .resize({ width: 768, withoutEnlargement: true })
-    .jpeg({ quality: 75 })
-    .toBuffer();
-  rememberSample(taskId, compressed);
-  return compressed;
+  const existing = sampleInFlight.get(taskId);
+  if (existing) return existing;
+  const load = (async () => {
+    const rawBuffer = await fs.readFile(sampleStoredPath);
+    const compressed = await sharp(rawBuffer, { failOn: 'none', animated: false })
+      .rotate()
+      .resize({ width: 768, withoutEnlargement: true })
+      .jpeg({ quality: 75 })
+      .toBuffer();
+    rememberSample(taskId, compressed);
+    return compressed;
+  })();
+  sampleInFlight.set(taskId, load);
+  try {
+    return await load;
+  } finally {
+    sampleInFlight.delete(taskId);
+  }
 }
 
 export interface ProofAnalysis {

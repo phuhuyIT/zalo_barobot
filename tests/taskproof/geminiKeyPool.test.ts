@@ -339,4 +339,74 @@ describe('Gemini API key rotation', () => {
     expect(commentOnly.has_commented).toBe(true);
     expect(payloads).toHaveLength(8);
   });
+
+  it('round-robins healthy keys across concurrent calls and enforces max 2 active Gemini slots', async () => {
+    const env = { GEMINI_API_KEYS: 'k1,k2,k3' };
+    const pool = new GeminiKeyPool();
+    expect(pool.acquireKey(1_000, env).key).toBe('k1');
+    expect(pool.acquireKey(1_000, env).key).toBe('k2');
+    expect(pool.acquireKey(1_000, env).key).toBe('k3');
+    expect(pool.acquireKey(1_000, env).key).toBe('k1');
+
+    process.env.GEMINI_API_KEYS = 'AIzaRound1111,AIzaRound2222,AIzaRound3333';
+    delete process.env.GEMINI_API_KEY;
+    _resetGeminiKeyPoolForTests();
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const seenKeys: string[] = [];
+    const resolvers: Array<() => void> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const keyMatch = /[?&]key=([^&]+)/.exec(url);
+        if (keyMatch) seenKeys.push(decodeURIComponent(keyMatch[1]));
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise<void>((resolve) => resolvers.push(resolve));
+        inFlight -= 1;
+        return new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        page_name: 'Page',
+                        caption_excerpt: 'Cap',
+                        is_video_post: false,
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      })
+    );
+
+    const p1 = analyzeSamplePost(Buffer.from('a'));
+    const p2 = analyzeSamplePost(Buffer.from('b'));
+    const p3 = analyzeSamplePost(Buffer.from('c'));
+    const p4 = analyzeSamplePost(Buffer.from('d'));
+
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    expect(maxInFlight).toBe(2);
+
+    resolvers.shift()?.();
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    expect(maxInFlight).toBe(2);
+
+    while (resolvers.length > 0 || seenKeys.length < 4) {
+      resolvers.shift()?.();
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    await Promise.all([p1, p2, p3, p4]);
+    expect(maxInFlight).toBe(2);
+    expect(seenKeys).toEqual(['AIzaRound1111', 'AIzaRound2222', 'AIzaRound3333', 'AIzaRound1111']);
+  });
 });

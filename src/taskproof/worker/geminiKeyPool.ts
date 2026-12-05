@@ -163,7 +163,7 @@ export class GeminiKeyPool {
       const until = this.cooldownUntil.get(key) ?? 0;
       if (until <= now) {
         this.cooldownUntil.delete(key);
-        this.cursor = idx;
+        this.cursor = (idx + 1) % keys.length;
         return { key, index: idx, total: keys.length };
       }
 
