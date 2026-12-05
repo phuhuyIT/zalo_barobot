@@ -15,7 +15,7 @@ import {
   maskGeminiKey,
   parseGeminiRateLimit,
 } from './geminiKeyPool';
-import { buildProofPrompt } from './proofPrompt';
+import { buildLikeCheckPrompt, buildProofPrompt } from './proofPrompt';
 
 configureSharpLimits();
 
@@ -28,6 +28,7 @@ export function resolveGeminiModel(override?: string): string {
   if (!db) return DEFAULT_GEMINI_MODEL;
   return getTaskproofSetting('gemini_model', db) || DEFAULT_GEMINI_MODEL;
 }
+const VALID_LEFT_ICONS = new Set(['solid-blue', 'solid-red', 'gray-outline', 'not-visible']);
 const GEMINI_FETCH_TIMEOUT_MS = 30_000;
 /** Một JPEG 768px. Trần để task đã đóng không giữ buffer mãi trên Railway 512MB. */
 const SAMPLE_CACHE_MAX = 32;
@@ -147,6 +148,7 @@ export interface ProofAnalysis {
   reject_reason: string;
   left_icon?: string;
   detected_page_name?: string;
+  sharer_name?: string;
   screen_type?: string;
   matched_commenter?: string;
 }
@@ -182,8 +184,17 @@ export function normalizeProofAnalysis(parsed: Partial<ProofAnalysis>): ProofAna
   const leftIcon = typeof parsed.left_icon === 'string' ? parsed.left_icon.trim().toLowerCase() : '';
   const detectedPageName =
     typeof parsed.detected_page_name === 'string' ? parsed.detected_page_name.trim() : '';
-  const screenType =
+  const sharerName = typeof parsed.sharer_name === 'string' ? parsed.sharer_name.trim() : '';
+  let screenType =
     typeof parsed.screen_type === 'string' ? parsed.screen_type.trim().toLowerCase() : '';
+  if (
+    screenType === 'shared_post' &&
+    sharerName &&
+    detectedPageName &&
+    (isPageNameMatch(sharerName, detectedPageName) || isPageNameMatch(detectedPageName, sharerName))
+  ) {
+    screenType = 'original_post';
+  }
   const matchedCommenter =
     typeof parsed.matched_commenter === 'string' ? parsed.matched_commenter.trim() : '';
   const isSamePost = Boolean(parsed.is_same_post);
@@ -230,6 +241,7 @@ export function normalizeProofAnalysis(parsed: Partial<ProofAnalysis>): ProofAna
     reject_reason: String(parsed.reject_reason || ''),
     ...(leftIcon ? { left_icon: leftIcon } : {}),
     ...(detectedPageName ? { detected_page_name: detectedPageName } : {}),
+    ...(sharerName ? { sharer_name: sharerName } : {}),
     ...(screenType ? { screen_type: screenType } : {}),
     ...(matchedCommenter ? { matched_commenter: matchedCommenter } : {}),
   };
@@ -261,7 +273,6 @@ async function generateJson(parts: unknown[], modelOverride?: string): Promise<u
   const model = resolveGeminiModel(modelOverride);
 
   return withGeminiSlot(async () => {
-    let includeThinkingOff = true;
     for (let keyAttempt = 0; keyAttempt < configuredCount; keyAttempt += 1) {
       const acquired = defaultGeminiKeyPool.acquireKey();
       if (acquired.key === null) {
@@ -287,7 +298,6 @@ async function generateJson(parts: unknown[], modelOverride?: string): Promise<u
               contents: [{ parts }],
               generationConfig: {
                 temperature: 0,
-                ...(includeThinkingOff ? { thinkingConfig: { thinkingBudget: 0 } } : {}),
                 responseMimeType: 'application/json',
               },
             }),
@@ -296,13 +306,6 @@ async function generateJson(parts: unknown[], modelOverride?: string): Promise<u
         );
       } catch {
         throw new GeminiTransientError('gemini network');
-      }
-
-      if (response.status === 400 && includeThinkingOff) {
-        await response.body?.cancel().catch(() => undefined);
-        includeThinkingOff = false;
-        keyAttempt -= 1;
-        continue;
       }
 
       if (response.status === 429) {
@@ -379,6 +382,18 @@ export async function analyzeSamplePost(sampleJpeg: Buffer, model?: string): Pro
   });
 }
 
+async function verifyLikeButton(proofJpeg: Buffer, model?: string): Promise<string> {
+  return callWithRetry(async () => {
+    const parsed = (await generateJson(
+      [jpegPart(proofJpeg), { text: buildLikeCheckPrompt() }],
+      model
+    )) as { left_icon?: unknown };
+    return String(parsed?.left_icon || '')
+      .trim()
+      .toLowerCase();
+  });
+}
+
 export async function analyzeProofAgainstSample(params: {
   sampleJpeg: Buffer;
   proofJpeg: Buffer;
@@ -391,11 +406,28 @@ export async function analyzeProofAgainstSample(params: {
 }): Promise<ProofAnalysis> {
   const prompt = buildProofPrompt(params);
 
-  return callWithRetry(async () => {
+  const normalized = await callWithRetry(async () => {
     const parsed = (await generateJson(
       [jpegPart(params.sampleJpeg), jpegPart(params.proofJpeg), { text: prompt }],
       params.model
     )) as Partial<ProofAnalysis>;
     return normalizeProofAnalysis(parsed);
   });
+
+  const needLike = !params.requiredActions || params.requiredActions.includes('like');
+  if (
+    needLike &&
+    normalized.is_facebook_ui &&
+    normalized.is_same_post &&
+    normalized.screen_type === 'original_post'
+  ) {
+    const refinedIcon = await verifyLikeButton(params.proofJpeg, params.model);
+    if (VALID_LEFT_ICONS.has(refinedIcon)) {
+      return normalizeProofAnalysis({
+        ...normalized,
+        left_icon: refinedIcon,
+      });
+    }
+  }
+  return normalized;
 }

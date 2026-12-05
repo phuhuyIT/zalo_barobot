@@ -7,6 +7,7 @@ import {
 } from '../../src/taskproof/worker/geminiKeyPool';
 import {
   _resetGeminiKeyPoolForTests,
+  analyzeProofAgainstSample,
   analyzeSamplePost,
   GeminiConfigError,
   GeminiQuotaExhaustedError,
@@ -195,49 +196,147 @@ describe('Gemini API key rotation', () => {
     await expect(analyzeSamplePost(Buffer.from('fake-jpeg'))).rejects.toBeInstanceOf(GeminiConfigError);
   });
 
-  it('sends thinkingBudget: 0 by default and retries without thinkingConfig on HTTP 400', async () => {
+  it('omits thinkingConfig on Gemini requests and refines left_icon on required original_post likes', async () => {
     process.env.GEMINI_API_KEY = 'AIzaOnlyKey1111';
     delete process.env.GEMINI_API_KEYS;
     _resetGeminiKeyPoolForTests();
 
-    const payloads: Array<{ generationConfig?: Record<string, unknown> }> = [];
+    const payloads: Array<{
+      contents?: Array<{ parts?: Array<{ inlineData?: unknown; text?: string }> }>;
+      generationConfig?: Record<string, unknown>;
+    }> = [];
+    const responses: Array<Record<string, unknown>> = [
+      { page_name: 'Tuổi Trẻ', caption_excerpt: 'Hello', is_video_post: true },
+      // False negative rescue: Call #1 says gray-outline, Call #2 says solid-blue
+      {
+        detected_page_name: 'Tuổi Trẻ',
+        screen_type: 'original_post',
+        left_icon: 'gray-outline',
+        matched_commenter: '',
+        is_facebook_ui: true,
+        is_same_post: true,
+        has_liked: false,
+        has_commented: false,
+        has_shared: false,
+        confidence: 1,
+        reject_reason: '',
+      },
+      { icon_interior: 'solid blue filled thumb', left_icon: 'solid-blue' },
+      // False positive fix: Call #1 says solid-blue, Call #2 says gray-outline
+      {
+        detected_page_name: 'Tuổi Trẻ',
+        screen_type: 'original_post',
+        left_icon: 'solid-blue',
+        matched_commenter: '',
+        is_facebook_ui: true,
+        is_same_post: true,
+        has_liked: true,
+        has_commented: false,
+        has_shared: false,
+        confidence: 1,
+        reject_reason: '',
+      },
+      { icon_interior: 'hollow gray outline thumb', left_icon: 'gray-outline' },
+      // Skipped when shared_post
+      {
+        detected_page_name: 'Tuổi Trẻ',
+        screen_type: 'shared_post',
+        left_icon: 'not-visible',
+        matched_commenter: '',
+        is_facebook_ui: true,
+        is_same_post: true,
+        has_liked: false,
+        has_commented: false,
+        has_shared: true,
+        confidence: 1,
+        reject_reason: '',
+      },
+      // Skipped when is_same_post is false
+      {
+        detected_page_name: 'Other Page',
+        screen_type: 'original_post',
+        left_icon: 'gray-outline',
+        matched_commenter: '',
+        is_facebook_ui: true,
+        is_same_post: false,
+        has_liked: false,
+        has_commented: false,
+        has_shared: false,
+        confidence: 0.9,
+        reject_reason: 'Khác trang',
+      },
+      // Skipped when requiredActions excludes 'like'
+      {
+        detected_page_name: 'Tuổi Trẻ',
+        screen_type: 'original_post',
+        left_icon: 'gray-outline',
+        matched_commenter: 'An',
+        is_facebook_ui: true,
+        is_same_post: true,
+        has_liked: false,
+        has_commented: true,
+        has_shared: false,
+        confidence: 1,
+        reject_reason: '',
+      },
+    ];
+
     vi.stubGlobal(
       'fetch',
       vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
-        const body = JSON.parse(String(init?.body || '{}')) as {
-          generationConfig?: Record<string, unknown>;
-        };
+        const body = JSON.parse(String(init?.body || '{}')) as (typeof payloads)[number];
         payloads.push(body);
-        if (payloads.length === 1) {
-          return new Response('bad request: thinkingConfig unsupported', { status: 400 });
-        }
+        const next = responses.shift();
+        if (!next) throw new Error('unexpected extra fetch call');
         return new Response(
           JSON.stringify({
-            candidates: [
-              {
-                content: {
-                  parts: [
-                    {
-                      text: JSON.stringify({
-                        page_name: 'Tuổi Trẻ',
-                        caption_excerpt: 'Hello',
-                        is_video_post: true,
-                      }),
-                    },
-                  ],
-                },
-              },
-            ],
+            candidates: [{ content: { parts: [{ text: JSON.stringify(next) }] } }],
           }),
           { status: 200 }
         );
       })
     );
 
-    const meta = await analyzeSamplePost(Buffer.from('fake-jpeg'));
+    const meta = await analyzeSamplePost(Buffer.from('fake-sample'));
     expect(meta).toEqual({ page_name: 'Tuổi Trẻ', caption_excerpt: 'Hello', is_video_post: true });
-    expect(payloads).toHaveLength(2);
-    expect(payloads[0].generationConfig?.thinkingConfig).toEqual({ thinkingBudget: 0 });
-    expect(payloads[1].generationConfig?.thinkingConfig).toBeUndefined();
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0].generationConfig).toEqual({
+      temperature: 0,
+      responseMimeType: 'application/json',
+    });
+    expect(payloads[0].generationConfig?.thinkingConfig).toBeUndefined();
+
+    const baseArgs = {
+      sampleJpeg: Buffer.from('sample'),
+      proofJpeg: Buffer.from('proof'),
+      postType: 'image' as const,
+      referenceText: 'Hello',
+      expectedPageName: 'Tuổi Trẻ',
+    };
+
+    const rescued = await analyzeProofAgainstSample(baseArgs);
+    expect(rescued.left_icon).toBe('solid-blue');
+    expect(rescued.has_liked).toBe(true);
+    expect(payloads).toHaveLength(3);
+    const secondCallParts = payloads[2].contents?.[0]?.parts ?? [];
+    expect(secondCallParts.filter((p) => p.inlineData)).toHaveLength(1);
+    expect(secondCallParts.some((p) => p.text?.includes('INTERIOR fill'))).toBe(true);
+
+    const corrected = await analyzeProofAgainstSample({ ...baseArgs, requiredActions: ['like', 'share'] });
+    expect(corrected.left_icon).toBe('gray-outline');
+    expect(corrected.has_liked).toBe(false);
+    expect(payloads).toHaveLength(5);
+
+    const shared = await analyzeProofAgainstSample(baseArgs);
+    expect(shared.has_shared).toBe(true);
+    expect(payloads).toHaveLength(6);
+
+    const differentPost = await analyzeProofAgainstSample(baseArgs);
+    expect(differentPost.is_same_post).toBe(false);
+    expect(payloads).toHaveLength(7);
+
+    const commentOnly = await analyzeProofAgainstSample({ ...baseArgs, requiredActions: ['cmt'] });
+    expect(commentOnly.has_commented).toBe(true);
+    expect(payloads).toHaveLength(8);
   });
 });
