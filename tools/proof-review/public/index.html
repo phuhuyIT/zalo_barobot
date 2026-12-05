@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Proof review</title>
+  <style>
+    :root {
+      --bg: #f3efe6;
+      --ink: #1c1915;
+      --muted: #6b645b;
+      --line: #ddd4c6;
+      --panel: #fffdf8;
+      --done: #1f7a4d;
+      --done-bg: #e5f4ec;
+      --miss: #9b2c2c;
+      --miss-bg: #fdecea;
+      --wait: #8a5a00;
+      --wait-bg: #fff4d6;
+      --accent: #1f4e79;
+      --shadow: 0 1px 2px rgba(28, 25, 21, 0.06);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font: 15px/1.45 "Segoe UI", sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+    }
+    button, input, select, textarea { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    header {
+      position: sticky;
+      top: 0;
+      z-index: 5;
+      display: flex;
+      gap: 16px;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 18px;
+      background: #221e1a;
+      color: #f6f1e8;
+    }
+    header h1 { margin: 0; font-size: 16px; font-weight: 650; letter-spacing: 0; }
+    header p { margin: 2px 0 0; color: #c8bfb2; font-size: 12px; }
+    .save-state { font-size: 13px; color: #d9c7a2; }
+    header button, .bar button, .filters button, .choice button, .pager button {
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: #3a342c;
+      color: #f6f1e8;
+      padding: 7px 12px;
+    }
+    header button.primary { background: #e7d3a1; color: #221e1a; font-weight: 650; }
+    .datasets, .filters, .rules {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+      padding: 10px 18px 0;
+    }
+    .datasets button, .filters button {
+      background: var(--panel);
+      color: var(--ink);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 6px 12px;
+    }
+    .datasets button.on, .filters button.on { background: var(--accent); color: white; border-color: var(--accent); }
+    .datasets small { display: block; color: inherit; opacity: 0.8; font-size: 11px; }
+    .rules { color: var(--muted); font-size: 13px; padding-bottom: 8px; }
+    .rules summary { cursor: pointer; color: var(--ink); }
+    .layout { display: grid; grid-template-columns: 320px 1fr; min-height: calc(100vh - 118px); }
+    .list, .detail { min-height: 0; }
+    .list {
+      border-right: 1px solid var(--line);
+      background: #ebe4d8;
+      overflow: auto;
+      max-height: calc(100vh - 150px);
+      position: sticky;
+      top: 92px;
+    }
+    .search { width: calc(100% - 16px); margin: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+    .person {
+      display: block;
+      width: calc(100% - 16px);
+      margin: 0 8px 8px;
+      text-align: left;
+      border: 1px solid var(--line);
+      background: var(--panel);
+      border-radius: 10px;
+      padding: 10px;
+      box-shadow: var(--shadow);
+    }
+    .person.on { border-color: var(--accent); outline: 2px solid rgba(31, 78, 121, 0.2); }
+    .person b { display: block; }
+    .meta { color: var(--muted); font-size: 12px; margin-top: 4px; }
+    .detail { padding: 16px 18px 48px; overflow: auto; max-height: calc(100vh - 150px); }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 14px;
+      box-shadow: var(--shadow);
+      margin-bottom: 14px;
+    }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .pill { border-radius: 999px; padding: 3px 8px; font-size: 12px; font-weight: 650; }
+    .pill.done { background: var(--done-bg); color: var(--done); }
+    .pill.miss { background: var(--miss-bg); color: var(--miss); }
+    .pill.wait { background: var(--wait-bg); color: var(--wait); }
+    .name { font-size: 18px; font-weight: 680; border: 0; background: transparent; min-width: 220px; }
+    table { width: 100%; border-collapse: collapse; background: var(--panel); }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { font-size: 12px; color: var(--muted); font-weight: 650; }
+    tr.click { cursor: pointer; }
+    tr.click:hover { background: #f7f1e6; }
+    .images { display: grid; grid-template-columns: repeat(auto-fit, minmax(440px, 1fr)); gap: 12px; }
+    .shot { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 12px; align-items: start; }
+    .shot figure {
+      margin: 0;
+      width: 168px;
+      height: 280px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      background: #1c1915;
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .shot figure img { max-width: 168px; max-height: 280px; width: auto; height: auto; cursor: zoom-in; }
+    @media (max-width: 720px) {
+      .shot { grid-template-columns: 1fr; }
+      .shot figure { width: 140px; height: 230px; }
+      .shot figure img { max-width: 140px; max-height: 230px; }
+    }
+    .choice { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0; }
+    .choice button { background: white; color: var(--ink); border: 1px solid var(--line); }
+    .choice button.on { background: var(--accent); color: white; }
+    label.check { display: flex; gap: 6px; align-items: center; margin: 4px 12px 4px 0; }
+    textarea, .ref input { width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 8px; background: white; }
+    .warn { color: var(--wait); font-size: 13px; }
+    dialog { border: 0; padding: 0; background: transparent; max-width: 96vw; }
+    dialog img { max-width: 96vw; max-height: 92vh; }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.78); }
+    .empty { color: var(--muted); padding: 24px; }
+    @media (max-width: 900px) {
+      .layout { grid-template-columns: 1fr; }
+      .list, .detail { max-height: none; position: static; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Proof review</h1>
+      <p>Draft labels for the named folders. Correct a person, then confirm. This page does not change the bot.</p>
+    </div>
+    <div class="row">
+      <span id="save-state" class="save-state">Loading…</span>
+      <button id="save" class="primary" type="button">Save</button>
+    </div>
+  </header>
+  <div id="datasets" class="datasets"></div>
+  <div class="filters">
+    <button type="button" data-view="summary">Summary</button>
+    <button type="button" data-view="review">Review</button>
+    <button type="button" data-filter="all">All</button>
+    <button type="button" data-filter="incomplete">Missing an action</button>
+    <button type="button" data-filter="needs_review">Needs review</button>
+    <button type="button" data-filter="confirmed">Confirmed</button>
+  </div>
+  <details class="rules">
+    <summary>How a person is marked done</summary>
+    <p>The folder sets the required actions. Share counts only when the same post is on that member's personal Facebook. Like and Comment count only on a screenshot of the original post, and one photo can prove both. A filled blue thumb or red heart immediately left of the reaction count is a Like. A gray outline is not. Icons at the far right are other people's reactions. A sticker, emoji, or heart with the member's name counts as a Comment. A different post proves nothing. Use “Set the result by hand” when a photo is right but the rule above is wrong for it.</p>
+  </details>
+  <div id="app"></div>
+  <dialog id="zoom"><img alt=""></dialog>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
