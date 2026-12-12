@@ -428,6 +428,150 @@
       border-radius: 16px;
     }
 
+    .history-board {
+      padding: 0;
+      overflow: hidden;
+    }
+
+    .history-split {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .history-split > section + section {
+      border-top: 1px dashed rgba(255, 255, 255, 0.22);
+    }
+
+    .history-stat {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+
+    .history-metrics {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 18px 28px;
+    }
+
+    .history-figure {
+      margin: 0;
+      font-size: 28px;
+      font-weight: 600;
+      letter-spacing: -0.03em;
+      line-height: 1.1;
+      color: #F4F4F5;
+    }
+
+    .history-pie-row {
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    .history-pie {
+      width: 112px;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      flex: none;
+      background: #3f3f46;
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+    }
+
+    .history-legend {
+      margin: 0;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .history-legend > div {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 3px 0;
+    }
+
+    .history-legend dt {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      color: #E4E4E7;
+      font-size: 13px;
+      font-weight: 500;
+    }
+
+    .history-legend dd {
+      margin: 0;
+      color: #F4F4F5;
+      font-size: 13px;
+      font-weight: 600;
+    }
+
+    .history-swatch {
+      width: 8px;
+      height: 8px;
+      border-radius: 999px;
+      flex: none;
+    }
+
+    .history-log {
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .history-log ol {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+    }
+
+    .history-log li {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding: 8px 0;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    }
+
+    .history-log time,
+    .history-log .history-detail {
+      color: #A1A1AA;
+      font-size: 12px;
+      overflow-wrap: anywhere;
+    }
+
+    .history-log time {
+      font-family: "JetBrains Mono", ui-monospace, monospace;
+      font-variant-ligatures: none;
+    }
+
+    .history-pager {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: auto;
+    }
+
+    @media (min-width: 1024px) {
+      .history-split {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+      }
+
+      .history-split > section + section {
+        border-top: 0;
+        border-left: 1px dashed rgba(255, 255, 255, 0.22);
+      }
+    }
+
     .quiet-link {
       color: #38BDF8;
       background: none;
@@ -897,10 +1041,6 @@
         <span>Minh chứng</span>
       </button>
       <span class="seg-rule" aria-hidden="true"></span>
-      <button type="button" @click="selectTab('recipients')" :aria-current="activeTab === 'recipients' ? 'page' : false">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.5 13a3 3 0 1 0-3-3 3 3 0 0 0 3 3zM16.5 12.5a2.4 2.4 0 1 0-2.4-2.4 2.4 2.4 0 0 0 2.4 2.4z"/><path d="M3.8 19a4.7 4.7 0 0 1 9.4 0M13.2 19a3.6 3.6 0 0 1 6.8-1.5"/></svg>
-        <span>Nhóm nhận</span>
-      </button>
       <button type="button" @click="selectTab('config')" :aria-current="activeTab === 'config' ? 'page' : false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 3.5v2M12 18.5V21M3.5 12h2M18.5 12H21M6.1 6.1l1.4 1.4M16.5 16.5l1.4 1.4M17.9 6.1l-1.4 1.4M7.5 16.5l-1.4 1.4"/></svg>
         <span>Cài đặt</span>
@@ -1181,63 +1321,6 @@
     </div>
 
     <!-- ========================================== -->
-    <!-- TAB: QUẢN LÝ NGƯỜI NHẬN (F12) -->
-    <!-- ========================================== -->
-    <div x-show="activeTab === 'recipients'" x-cloak x-transition:enter="transition-opacity duration-150 ease-out" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="space-y-4">
-      <div class="page-head">
-        <p class="lede">
-          <span x-text="recipientsList.length"></span> nhóm hoặc người nhận tin.
-          Gán nhóm cho từng lịch ở <button type="button" class="quiet-link" @click="selectTab('config')">Cài đặt</button>.
-        </p>
-        <div class="page-actions">
-          <button type="button" class="btn btn-primary" @click="openCreateRecipient()">Thêm nhóm</button>
-        </div>
-      </div>
-
-      <p x-show="loadingRecipients" class="lede">Đang tải nhóm nhận…</p>
-
-      <div x-show="!loadingRecipients && recipientsList.length > 0" class="panel" style="overflow-x: auto;">
-        <table class="sched-table min-w-full text-sm">
-          <thead>
-            <tr class="text-left text-zinc-400 border-b border-white/10">
-              <th class="px-4 py-3 font-medium">Tên</th>
-              <th class="px-4 py-3 font-medium">Mã</th>
-              <th class="px-4 py-3 font-medium">Chat ID</th>
-              <th class="px-4 py-3 font-medium">Lịch đang gán</th>
-              <th class="px-4 py-3 font-medium"></th>
-            </tr>
-          </thead>
-          <tbody>
-            <template x-for="r in recipientsList" :key="r.key">
-              <tr class="border-b border-white/[0.06] align-top">
-                <td class="px-4 py-3 font-semibold text-zinc-100" x-text="r.display_name"></td>
-                <td class="px-4 py-3 font-mono tabular-nums text-zinc-400"><span class="only-narrow">Mã </span><span x-text="r.key"></span></td>
-                <td class="px-4 py-3 font-mono tabular-nums text-zinc-400"><span class="only-narrow">Chat ID </span><span x-text="r.chat_id"></span></td>
-                <td class="px-4 py-3">
-                  <span class="only-narrow">Lịch </span>
-                  <template x-for="s in (r.assignedSchedules || [])" :key="s.key">
-                    <span x-text="(s.label || s.key) + ' '"></span>
-                  </template>
-                  <span x-show="!r.assignedSchedules || r.assignedSchedules.length === 0" class="text-zinc-400">Chưa gán lịch</span>
-                </td>
-                <td class="px-4 py-3 whitespace-nowrap">
-                  <button type="button" class="btn" @click="openEditRecipient(r)">Sửa</button>
-                  <button type="button" class="btn btn-danger" style="margin-left: 8px;" @click="confirmDeleteRecipient(r)">Xóa</button>
-                </td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- Empty State -->
-      <div x-show="!loadingRecipients && recipientsList.length === 0" class="panel" style="padding: 28px;">
-        <p>Chưa có nhóm nhận.</p>
-        <p class="lede" style="margin-top: 6px;">Thêm nhóm, rồi gán nhóm đó vào từng lịch.</p>
-      </div>
-    </div>
-
-    <!-- ========================================== -->
     <!-- TAB 4: RUNTIME CONFIGURATION (F9) -->
     <!-- ========================================== -->
     <div x-show="activeTab === 'config'" x-cloak x-transition:enter="transition-opacity duration-150 ease-out" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="space-y-5">
@@ -1473,13 +1556,68 @@
                     ></button>
                   </template>
                 </div>
-                <p x-show="!configData.recipients || configData.recipients.length === 0" class="text-sm text-zinc-400">Chưa có nhóm nhận. Thêm ở mục Nhóm nhận.</p>
+                <p x-show="!configData.recipients || configData.recipients.length === 0" class="text-sm text-zinc-400">Chưa có nhóm nhận. <button type="button" class="quiet-link" @click="document.getElementById('nhom-nhan')?.scrollIntoView()">Thêm ở mục Nhóm nhận</button>.</p>
               </div>
             </div>
           </div>
         </template>
       </div>
 
+      <section id="nhom-nhan" class="space-y-4" aria-labelledby="nhom-nhan-title">
+        <div class="page-head">
+          <div>
+            <h2 id="nhom-nhan-title" class="text-base font-semibold text-zinc-100">Nhóm nhận</h2>
+            <p class="lede" style="margin-top: 4px;">
+              <span x-text="recipientsList.length"></span> nhóm hoặc người nhận tin.
+              Gán nhóm trong từng lịch phía trên.
+            </p>
+          </div>
+          <div class="page-actions">
+            <button type="button" class="btn btn-primary" @click="openCreateRecipient()">Thêm nhóm</button>
+          </div>
+        </div>
+
+        <p x-show="loadingRecipients" class="lede">Đang tải nhóm nhận…</p>
+
+        <div x-show="!loadingRecipients && recipientsList.length > 0" class="panel" style="overflow-x: auto;">
+          <table class="sched-table min-w-full text-sm">
+            <thead>
+              <tr class="text-left text-zinc-400 border-b border-white/10">
+                <th class="px-4 py-3 font-medium">Tên</th>
+                <th class="px-4 py-3 font-medium">Mã</th>
+                <th class="px-4 py-3 font-medium">Chat ID</th>
+                <th class="px-4 py-3 font-medium">Lịch đang gán</th>
+                <th class="px-4 py-3 font-medium"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <template x-for="r in recipientsList" :key="r.key">
+                <tr class="border-b border-white/[0.06] align-top">
+                  <td class="px-4 py-3 font-semibold text-zinc-100" x-text="r.display_name"></td>
+                  <td class="px-4 py-3 font-mono tabular-nums text-zinc-400"><span class="only-narrow">Mã </span><span x-text="r.key"></span></td>
+                  <td class="px-4 py-3 font-mono tabular-nums text-zinc-400"><span class="only-narrow">Chat ID </span><span x-text="r.chat_id"></span></td>
+                  <td class="px-4 py-3">
+                    <span class="only-narrow">Lịch </span>
+                    <template x-for="s in (r.assignedSchedules || [])" :key="s.key">
+                      <span x-text="(s.label || s.key) + ' '"></span>
+                    </template>
+                    <span x-show="!r.assignedSchedules || r.assignedSchedules.length === 0" class="text-zinc-400">Chưa gán lịch</span>
+                  </td>
+                  <td class="px-4 py-3 whitespace-nowrap">
+                    <button type="button" class="btn" @click="openEditRecipient(r)">Sửa</button>
+                    <button type="button" class="btn btn-danger" style="margin-left: 8px;" @click="confirmDeleteRecipient(r)">Xóa</button>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+
+        <div x-show="!loadingRecipients && recipientsList.length === 0" class="panel" style="padding: 28px;">
+          <p>Chưa có nhóm nhận.</p>
+          <p class="lede" style="margin-top: 6px;">Thêm nhóm, rồi gán nhóm đó vào từng lịch.</p>
+        </div>
+      </section>
 
     </div>
 
@@ -1487,44 +1625,113 @@
     <!-- TAB 3: SEND HISTORY (LỊCH SỬ GỬI F11) -->
     <!-- ========================================== -->
     <div x-show="activeTab === 'history'" x-cloak x-transition:enter="transition-opacity duration-150 ease-out" x-transition:enter-start="opacity-0" x-transition:enter-end="opacity-100" class="space-y-4">
-      <div class="page-head">
-        <p class="lede">50 lần gửi gần nhất.</p>
-        <div class="page-actions">
-          <button type="button" class="btn" :class="historyFilter === 'all' ? 'btn-primary' : ''" @click="historyFilter = 'all'">Tất cả</button>
-          <button type="button" class="btn" :class="historyFilter === 'success' ? 'btn-primary' : ''" @click="historyFilter = 'success'">Thành công</button>
-          <button type="button" class="btn" :class="historyFilter === 'failure' ? 'btn-primary' : ''" @click="historyFilter = 'failure'">Lỗi</button>
-        </div>
-      </div>
+      <section class="panel history-board" aria-label="Tổng kết gửi">
+        <div class="history-split">
+        <section class="history-stat" aria-labelledby="hist-schedule-title">
+          <div>
+            <h2 id="hist-schedule-title" class="text-base font-semibold text-zinc-100">Lịch đã gửi</h2>
+            <p class="text-xs text-zinc-400" style="margin: 2px 0 0;">Các lần gửi còn lưu, không tính lịch tuần tra.</p>
+          </div>
+          <div class="history-metrics">
+            <div>
+              <p class="history-figure tabular-nums" x-text="fmtCount(historySummary.schedules.total)"></p>
+              <p class="text-xs text-zinc-400">Tổng lần gửi</p>
+            </div>
+            <div>
+              <p class="history-figure tabular-nums" x-text="formatRate(historySummary.schedules.successRate)"></p>
+              <p class="text-xs text-zinc-400">Tỷ lệ thành công</p>
+            </div>
+          </div>
+          <div class="history-pie-row">
+            <div class="history-pie" aria-hidden="true" :style="{ background: pieBackground(scheduleSlices) }"></div>
+            <dl class="history-legend">
+              <template x-for="slice in scheduleSlices" :key="slice.key">
+                <div>
+                  <dt>
+                    <span class="history-swatch" aria-hidden="true" :style="{ background: slice.color }"></span>
+                    <span x-text="slice.label"></span>
+                  </dt>
+                  <dd class="tabular-nums" x-text="fmtCount(slice.value)"></dd>
+                </div>
+              </template>
+            </dl>
+          </div>
+        </section>
 
-      <div class="panel" style="overflow-x: auto;">
-        <table class="sched-table min-w-full text-sm">
-          <thead>
-            <tr class="text-left text-zinc-400 border-b border-white/10">
-              <th class="px-4 py-3 font-medium">Thời gian</th>
-              <th class="px-4 py-3 font-medium">Lịch</th>
-              <th class="px-4 py-3 font-medium">Chat ID</th>
-              <th class="px-4 py-3 font-medium">Kết quả</th>
-              <th class="px-4 py-3 font-medium">Tin cũ</th>
-              <th class="px-4 py-3 font-medium">Lỗi</th>
-            </tr>
-          </thead>
-          <tbody>
-            <template x-for="item in filteredHistory" :key="item.id">
-              <tr class="border-b border-white/[0.06] align-top">
-                <td class="px-4 py-3 font-mono tabular-nums text-zinc-400" x-text="formatTime(item.timestamp)"></td>
-                <td class="px-4 py-3 font-semibold text-zinc-100"><span class="only-narrow">Lịch </span><span x-text="item.schedule_key"></span></td>
-                <td class="px-4 py-3 font-mono tabular-nums text-zinc-400"><span class="only-narrow">Chat ID </span><span x-text="item.chat_id"></span></td>
-                <td class="px-4 py-3"><span class="only-narrow">Kết quả </span><span :class="item.result === 'success' ? 'text-emerald-400' : 'text-rose-400'" x-text="item.result === 'success' ? 'Thành công' : 'Thất bại'"></span></td>
-                <td class="px-4 py-3"><span class="only-narrow">Tin cũ </span><span x-text="item.old_message_deleted ? 'Đã xóa' : 'Không'"></span></td>
-                <td class="px-4 py-3 text-zinc-400" x-text="item.error || '—'"></td>
-              </tr>
-            </template>
-            <tr x-show="filteredHistory.length === 0">
-              <td colspan="6" class="px-4 py-8 text-zinc-400">Chưa có lần gửi nào.</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+        <section class="history-stat" aria-labelledby="hist-patrol-title">
+          <div>
+            <h2 id="hist-patrol-title" class="text-base font-semibold text-zinc-100">Lịch tuần tra đã gửi</h2>
+            <p class="text-xs text-zinc-400" style="margin: 2px 0 0;">Nhắc nộp lịch và lần gửi lịch thành công.</p>
+          </div>
+          <div class="history-metrics">
+            <div>
+              <p class="history-figure tabular-nums" x-text="fmtCount(historySummary.patrol.reminders)"></p>
+              <p class="text-xs text-zinc-400">Tổng lần nhắc</p>
+            </div>
+            <div>
+              <p class="history-figure tabular-nums" x-text="fmtCount(historySummary.patrol.schedulesSent)"></p>
+              <p class="text-xs text-zinc-400">Lần gửi thành công</p>
+            </div>
+          </div>
+        </section>
+
+        <section class="history-stat" aria-labelledby="hist-task-title">
+          <div>
+            <h2 id="hist-task-title" class="text-base font-semibold text-zinc-100">Minh chứng đã gửi</h2>
+            <p class="text-xs text-zinc-400" style="margin: 2px 0 0;">/huy gồm cả task quá hạn tự hủy.</p>
+          </div>
+          <div class="history-metrics">
+            <div>
+              <p class="history-figure tabular-nums" x-text="fmtCount(taskproofClosed)"></p>
+              <p class="text-xs text-zinc-400">Task đã đóng</p>
+            </div>
+          </div>
+          <div class="history-pie-row">
+            <div class="history-pie" aria-hidden="true" :style="{ background: pieBackground(taskproofSlices) }"></div>
+            <dl class="history-legend">
+              <template x-for="slice in taskproofSlices" :key="slice.key">
+                <div>
+                  <dt>
+                    <span class="history-swatch" aria-hidden="true" :style="{ background: slice.color }"></span>
+                    <span x-text="slice.label"></span>
+                  </dt>
+                  <dd class="tabular-nums" x-text="fmtCount(slice.value)"></dd>
+                </div>
+              </template>
+            </dl>
+          </div>
+        </section>
+        </div>
+      </section>
+
+      <section class="panel history-board" aria-label="Nhật ký từng lần gửi">
+        <div class="history-split">
+        <template x-for="column in historyColumns" :key="column.kind">
+          <section class="history-log" :aria-labelledby="'hist-log-' + column.kind">
+            <div>
+              <h2 class="text-base font-semibold text-zinc-100" :id="'hist-log-' + column.kind" x-text="column.title"></h2>
+              <p class="text-xs text-zinc-400 tabular-nums" style="margin: 2px 0 0;" x-text="historyRange(column.kind)"></p>
+            </div>
+            <p x-show="historyLists[column.kind].entries.length === 0" class="text-sm text-zinc-400">Chưa có lần gửi nào.</p>
+            <ol>
+              <template x-for="item in historyLists[column.kind].entries" :key="item.id">
+                <li>
+                  <time :datetime="item.at || ''" x-text="formatTime(item.at)"></time>
+                  <strong class="text-sm text-zinc-100" x-text="item.title"></strong>
+                  <span class="history-detail" x-show="item.detail" x-text="item.detail"></span>
+                  <span class="text-xs font-medium" :class="historyResultClass(item.result)" x-text="historyResultLabel(item.result)"></span>
+                </li>
+              </template>
+            </ol>
+            <nav class="history-pager" :aria-label="'Trang ' + column.title">
+              <button type="button" class="btn" @click="changeHistoryPage(column.kind, -1)" :disabled="historyPages[column.kind] <= 1">Trước</button>
+              <span class="text-xs text-zinc-400 tabular-nums" x-text="historyPages[column.kind] + ' / ' + historyPageCount(column.kind)"></span>
+              <button type="button" class="btn" @click="changeHistoryPage(column.kind, 1)" :disabled="historyPages[column.kind] >= historyPageCount(column.kind)">Sau</button>
+            </nav>
+          </section>
+        </template>
+        </div>
+      </section>
     </div>
 
     <!-- TAB 6: PATROL SCHEDULE & MEMBERS (ĐI TUẦN TĐ 1) -->
@@ -2069,6 +2276,267 @@
         ></div>
       </div>
 
+      <!-- Section C: Open / recent tasks -->
+      <div class="liquid-glass-subtle rounded-2xl p-4 sm:p-6 border border-white/10 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h3 class="text-sm font-semibold text-zinc-100">Việc đang mở</h3>
+            <span
+              x-show="activeTaskproofCount() > 0"
+              class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-400/15 text-sky-300 border border-sky-400/30"
+              x-text="activeTaskproofCount() + ' đang mở'"
+            ></span>
+          </div>
+          <button
+            type="button"
+            @click="fetchTaskproofData()"
+            :disabled="loadingTaskproof"
+            class="btn text-xs"
+          >
+            <span x-text="loadingTaskproof ? 'Đang tải…' : 'Tải lại'"></span>
+          </button>
+        </div>
+
+        <div class="space-y-2.5">
+          <template x-for="t in orderedTaskproofTasks()" :key="t.id">
+            <div
+              class="rounded-xl border overflow-hidden transition-colors"
+              :class="t.status === 'overdue' ? 'border-amber-400/30 bg-amber-400/[0.03]' : (t.status === 'collecting' ? 'border-sky-400/25 bg-sky-400/[0.03]' : 'border-white/[0.08] bg-white/[0.02]')"
+            >
+              <div
+                @click="toggleTaskExpand(t.short_code)"
+                class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-3.5 py-3 cursor-pointer hover:bg-white/[0.03]"
+              >
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
+                  <span class="text-xs text-zinc-400 w-3 inline-block text-center" x-text="taskproofExpanded[t.short_code] ? '▾' : '▸'"></span>
+                  <span class="font-mono font-semibold text-sm text-zinc-100" x-text="t.short_code"></span>
+                  <span
+                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border"
+                    :class="taskStatusBadgeClass(t.status)"
+                    x-text="taskStatusLabel(t.status)"
+                  ></span>
+                  <span class="text-xs text-zinc-200" x-text="taskActionsLabel(t.required_actions)"></span>
+                  <span
+                    class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold"
+                    :class="t.post_type === 'video' ? 'bg-violet-400/15 text-violet-300' : 'bg-white/10 text-zinc-300'"
+                    x-text="taskPostTypeLabel(t.post_type)"
+                  ></span>
+                  <span
+                    class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold"
+                    :class="t.engine === 'sift' ? 'bg-amber-400/15 text-amber-300' : 'bg-sky-400/15 text-sky-300'"
+                    x-text="t.engine === 'sift' ? 'SIFT' : 'Hybrid'"
+                  ></span>
+                  <span class="text-xs font-semibold text-zinc-100" x-text="t.submitted_count + '/' + t.required_count + ' xong'"></span>
+                  <span class="text-xs text-zinc-400 truncate" x-text="t.group_display_name || t.zca_group_id || 'chưa liên kết nhóm'"></span>
+                  <a
+                    x-show="t.link && /^https?:\/\//i.test(t.link)"
+                    :href="t.link"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    @click.stop
+                    class="text-xs text-sky-400 hover:underline"
+                  >Bài viết ↗</a>
+                </div>
+
+                <div class="flex items-center gap-2 shrink-0 justify-end">
+                  <button
+                    type="button"
+                    @click.stop="toggleTaskExpand(t.short_code)"
+                    class="text-zinc-300 text-xs font-semibold hover:bg-white/10 px-2.5 py-1 rounded-lg"
+                    x-text="taskproofExpanded[t.short_code] ? 'Thu gọn' : 'Chi tiết'"
+                  ></button>
+                  <button
+                    type="button"
+                    x-show="t.status === 'collecting' || t.status === 'overdue'"
+                    @click.stop="dongTask(t.short_code)"
+                    class="text-sky-400 text-xs font-semibold hover:bg-sky-400/10 px-2.5 py-1 rounded-lg"
+                  >Đóng</button>
+                  <button
+                    type="button"
+                    x-show="t.status === 'collecting' || t.status === 'overdue'"
+                    @click.stop="huyTask(t.short_code)"
+                    class="text-rose-400 text-xs font-semibold hover:bg-rose-400/10 px-2.5 py-1 rounded-lg"
+                  >Hủy</button>
+                </div>
+              </div>
+
+              <!-- Inline member progress detail -->
+              <div
+                x-show="taskproofExpanded[t.short_code]"
+                class="border-t border-white/[0.08] bg-black/20 px-3.5 py-3 space-y-3"
+              >
+                <p
+                  x-show="taskproofProgressLoading[t.short_code] && !taskproofProgress[t.short_code]"
+                  class="text-xs text-zinc-400"
+                >Đang tải tiến độ thành viên…</p>
+                <p
+                  x-show="taskproofProgressError[t.short_code]"
+                  class="text-xs text-rose-300"
+                  x-text="taskproofProgressError[t.short_code]"
+                ></p>
+
+                <template x-if="taskproofProgress[t.short_code]">
+                  <div class="space-y-3">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                      <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                        <span
+                          class="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300 font-semibold"
+                          x-text="'Đã xong: ' + taskproofProgress[t.short_code].summary.done"
+                        ></span>
+                        <span
+                          x-show="taskproofProgress[t.short_code].mode === 'hybrid' && taskproofProgress[t.short_code].summary.partial > 0"
+                          class="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 font-semibold"
+                          x-text="'Làm dở: ' + taskproofProgress[t.short_code].summary.partial"
+                        ></span>
+                        <span
+                          class="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-400/15 text-rose-300 font-semibold"
+                          x-text="'Chưa làm: ' + taskproofProgress[t.short_code].summary.missing"
+                        ></span>
+                        <span
+                          class="text-zinc-400 ml-1"
+                          x-text="'(Tổng ' + taskproofProgress[t.short_code].summary.total + ' người · mục tiêu ' + taskproofProgress[t.short_code].summary.required_count + ')'"
+                        ></span>
+                      </div>
+
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <div class="inline-flex rounded-lg bg-white/5 p-0.5 border border-white/10 text-[11px]">
+                          <button
+                            type="button"
+                            @click="taskproofProgressFilter[t.short_code] = 'all'"
+                            class="px-2 py-1 rounded-md font-semibold"
+                            :class="(taskproofProgressFilter[t.short_code] || 'all') === 'all' ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'"
+                          >Tất cả</button>
+                          <button
+                            type="button"
+                            @click="taskproofProgressFilter[t.short_code] = 'pending'"
+                            class="px-2 py-1 rounded-md font-semibold"
+                            :class="taskproofProgressFilter[t.short_code] === 'pending' ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'"
+                          >Chưa xong</button>
+                          <button
+                            type="button"
+                            @click="taskproofProgressFilter[t.short_code] = 'done'"
+                            class="px-2 py-1 rounded-md font-semibold"
+                            :class="taskproofProgressFilter[t.short_code] === 'done' ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'"
+                          >Đã xong</button>
+                        </div>
+                        <button
+                          type="button"
+                          @click.stop="fetchTaskProgress(t.short_code)"
+                          :disabled="taskproofProgressLoading[t.short_code]"
+                          class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white/5 hover:bg-white/10 text-zinc-200 disabled:opacity-60"
+                        >
+                          <span x-text="taskproofProgressLoading[t.short_code] ? 'Đang tải…' : 'Làm mới'"></span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <p
+                      x-show="!taskproofProgress[t.short_code].cache_available && taskproofProgress[t.short_code].members.length === 0"
+                      class="text-xs text-zinc-400"
+                    >
+                      Chưa có danh sách thành viên nhóm. Bấm "Tải tên" ở mục trên (hoặc /nhac) để hiện danh sách người chưa làm.
+                    </p>
+
+                    <div
+                      x-show="taskproofProgress[t.short_code].members.length > 0"
+                      class="max-h-[36rem] overflow-y-auto space-y-1.5 pr-1"
+                    >
+                      <template x-for="m in filteredProgressMembers(t.short_code)" :key="t.short_code + '-' + m.user_id">
+                        <div
+                          class="flex flex-col gap-2 rounded-lg border px-3 py-2 text-xs"
+                          :class="m.status === 'done' ? 'border-emerald-400/20 bg-emerald-400/[0.05]' : (m.status === 'partial' ? 'border-amber-400/25 bg-amber-400/[0.06]' : 'border-white/[0.06] bg-white/[0.02]')"
+                        >
+                          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div class="flex items-center gap-2 min-w-0">
+                            <span class="font-medium text-zinc-100 truncate" x-text="m.display_name"></span>
+                            <span
+                              class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0"
+                              :class="m.status === 'done' ? 'bg-emerald-400/15 text-emerald-300' : (m.status === 'partial' ? 'bg-amber-400/15 text-amber-300' : 'bg-rose-400/15 text-rose-300')"
+                              x-text="m.status === 'done' ? 'Đã xong' : (m.status === 'partial' ? ('Thiếu ' + m.missing_actions.map((a) => actionShortLabel(a)).join(', ')) : 'Chưa làm')"
+                            ></span>
+                          </div>
+
+                          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <template x-if="taskproofProgress[t.short_code].mode === 'hybrid'">
+                              <div class="flex flex-wrap items-center gap-1.5">
+                                <template x-for="act in taskproofProgress[t.short_code].required_actions" :key="m.user_id + '-' + act">
+                                  <span
+                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                                    :class="m.done_actions.includes(act) ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
+                                    x-text="(m.done_actions.includes(act) ? '✓ ' : '✗ ') + actionShortLabel(act)"
+                                  ></span>
+                                </template>
+                              </div>
+                            </template>
+                            <template x-if="taskproofProgress[t.short_code].mode === 'sift'">
+                              <span
+                                class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                                :class="m.status === 'done' ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
+                                x-text="m.status === 'done' ? '✓ Đã nộp (SIFT)' : '✗ Chưa nộp'"
+                              ></span>
+                            </template>
+                          </div>
+                          </div>
+                          <div
+                            x-show="(t.status === 'collecting' || t.status === 'overdue') && m.proofs && m.proofs.length"
+                            class="flex flex-col gap-2"
+                          >
+                            <p class="text-[11px] text-zinc-400">Ảnh hệ thống đã thu. Ảnh bị xóa khi việc đóng.</p>
+                            <template x-for="proof in m.proofs" :key="proof.id">
+                              <figure class="flex flex-col sm:flex-row gap-2 items-start m-0">
+                                <a :href="proofUrl(t.short_code, proof.id)" target="_blank" rel="noopener noreferrer">
+                                  <img
+                                    :src="proofUrl(t.short_code, proof.id)"
+                                    :alt="'Ảnh đã thu của ' + m.display_name"
+                                    width="240"
+                                    height="160"
+                                    loading="lazy"
+                                    decoding="async"
+                                    class="max-h-64 max-w-full rounded-lg border border-white/10 bg-black"
+                                    style="object-fit: contain;"
+                                  />
+                                </a>
+                                <div class="flex flex-wrap gap-1.5">
+                                  <template x-for="act in ['like', 'cmt', 'share']" :key="proof.id + '-' + act">
+                                    <button
+                                      type="button"
+                                      class="btn"
+                                      style="min-height: 48px;"
+                                      x-show="proofCredits(proof, act)"
+                                      @click.stop="undoProof(t.short_code, proof.id, act, m.display_name)"
+                                      x-text="'Hoàn tác ' + actionShortLabel(act)"
+                                    ></button>
+                                  </template>
+                                  <button
+                                    type="button"
+                                    class="btn"
+                                    style="min-height: 48px;"
+                                    x-show="taskproofProgress[t.short_code].mode === 'sift' && proof.counted && !proof.detected_like && !proof.detected_cmt && !proof.detected_share"
+                                    @click.stop="undoProof(t.short_code, proof.id, 'submit', m.display_name)"
+                                  >Không tính ảnh này</button>
+                                  <span x-show="!proof.counted" class="text-xs text-zinc-400 self-center">Không tính</span>
+                                </div>
+                              </figure>
+                            </template>
+                          </div>
+                        </div>
+                      </template>
+
+                      <p
+                        x-show="filteredProgressMembers(t.short_code).length === 0"
+                        class="text-xs text-zinc-400 py-2"
+                      >Không có thành viên nào trong bộ lọc này.</p>
+                    </div>
+                  </div>
+                </template>
+              </div>
+            </div>
+          </template>
+
+          <p x-show="taskproofTasks.length === 0" class="py-4 text-zinc-400 text-sm">Chưa có việc nào.</p>
+        </div>
+      </div>
+
       <!-- Section A: Parameters -->
       <details class="panel" style="padding: 16px 20px;">
         <summary style="cursor: pointer; font-weight: 600;">Tham số nhắc và hạn</summary>
@@ -2290,222 +2758,6 @@
         </div>
       </div>
 
-      <!-- Section C: Open / recent tasks -->
-      <div class="liquid-glass-subtle rounded-2xl p-4 sm:p-6 border border-white/10 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex items-center gap-2">
-            <h3 class="text-sm font-semibold text-zinc-100">Việc đang mở</h3>
-            <span
-              x-show="activeTaskproofCount() > 0"
-              class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold bg-sky-400/15 text-sky-300 border border-sky-400/30"
-              x-text="activeTaskproofCount() + ' đang mở'"
-            ></span>
-          </div>
-          <button
-            type="button"
-            @click="fetchTaskproofData()"
-            :disabled="loadingTaskproof"
-            class="btn text-xs"
-          >
-            <span x-text="loadingTaskproof ? 'Đang tải…' : 'Tải lại'"></span>
-          </button>
-        </div>
-
-        <div class="space-y-2.5">
-          <template x-for="t in orderedTaskproofTasks()" :key="t.id">
-            <div
-              class="rounded-xl border overflow-hidden transition-colors"
-              :class="t.status === 'overdue' ? 'border-amber-400/30 bg-amber-400/[0.03]' : (t.status === 'collecting' ? 'border-sky-400/25 bg-sky-400/[0.03]' : 'border-white/[0.08] bg-white/[0.02]')"
-            >
-              <div
-                @click="toggleTaskExpand(t.short_code)"
-                class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 px-3.5 py-3 cursor-pointer hover:bg-white/[0.03]"
-              >
-                <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5 min-w-0">
-                  <span class="text-xs text-zinc-400 w-3 inline-block text-center" x-text="taskproofExpanded[t.short_code] ? '▾' : '▸'"></span>
-                  <span class="font-mono font-semibold text-sm text-zinc-100" x-text="t.short_code"></span>
-                  <span
-                    class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold border"
-                    :class="taskStatusBadgeClass(t.status)"
-                    x-text="taskStatusLabel(t.status)"
-                  ></span>
-                  <span class="text-xs text-zinc-200" x-text="taskActionsLabel(t.required_actions)"></span>
-                  <span
-                    class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold"
-                    :class="t.post_type === 'video' ? 'bg-violet-400/15 text-violet-300' : 'bg-white/10 text-zinc-300'"
-                    x-text="taskPostTypeLabel(t.post_type)"
-                  ></span>
-                  <span
-                    class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold"
-                    :class="t.engine === 'sift' ? 'bg-amber-400/15 text-amber-300' : 'bg-sky-400/15 text-sky-300'"
-                    x-text="t.engine === 'sift' ? 'SIFT' : 'Hybrid'"
-                  ></span>
-                  <span class="text-xs font-semibold text-zinc-100" x-text="t.submitted_count + '/' + t.required_count + ' xong'"></span>
-                  <span class="text-xs text-zinc-400 truncate" x-text="t.group_display_name || t.zca_group_id || 'chưa liên kết nhóm'"></span>
-                  <a
-                    x-show="t.link && /^https?:\/\//i.test(t.link)"
-                    :href="t.link"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    @click.stop
-                    class="text-xs text-sky-400 hover:underline"
-                  >Bài viết ↗</a>
-                </div>
-
-                <div class="flex items-center gap-2 shrink-0 justify-end">
-                  <button
-                    type="button"
-                    @click.stop="toggleTaskExpand(t.short_code)"
-                    class="text-zinc-300 text-xs font-semibold hover:bg-white/10 px-2.5 py-1 rounded-lg"
-                    x-text="taskproofExpanded[t.short_code] ? 'Thu gọn' : 'Chi tiết'"
-                  ></button>
-                  <button
-                    type="button"
-                    x-show="t.status === 'collecting' || t.status === 'overdue'"
-                    @click.stop="dongTask(t.short_code)"
-                    class="text-sky-400 text-xs font-semibold hover:bg-sky-400/10 px-2.5 py-1 rounded-lg"
-                  >Đóng</button>
-                  <button
-                    type="button"
-                    x-show="t.status === 'collecting' || t.status === 'overdue'"
-                    @click.stop="huyTask(t.short_code)"
-                    class="text-rose-400 text-xs font-semibold hover:bg-rose-400/10 px-2.5 py-1 rounded-lg"
-                  >Hủy</button>
-                </div>
-              </div>
-
-              <!-- Inline member progress detail -->
-              <div
-                x-show="taskproofExpanded[t.short_code]"
-                class="border-t border-white/[0.08] bg-black/20 px-3.5 py-3 space-y-3"
-              >
-                <p
-                  x-show="taskproofProgressLoading[t.short_code] && !taskproofProgress[t.short_code]"
-                  class="text-xs text-zinc-400"
-                >Đang tải tiến độ thành viên…</p>
-                <p
-                  x-show="taskproofProgressError[t.short_code]"
-                  class="text-xs text-rose-300"
-                  x-text="taskproofProgressError[t.short_code]"
-                ></p>
-
-                <template x-if="taskproofProgress[t.short_code]">
-                  <div class="space-y-3">
-                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                      <div class="flex flex-wrap items-center gap-1.5 text-xs">
-                        <span
-                          class="inline-flex items-center px-2 py-0.5 rounded-full bg-emerald-400/15 text-emerald-300 font-semibold"
-                          x-text="'Đã xong: ' + taskproofProgress[t.short_code].summary.done"
-                        ></span>
-                        <span
-                          x-show="taskproofProgress[t.short_code].mode === 'hybrid' && taskproofProgress[t.short_code].summary.partial > 0"
-                          class="inline-flex items-center px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 font-semibold"
-                          x-text="'Làm dở: ' + taskproofProgress[t.short_code].summary.partial"
-                        ></span>
-                        <span
-                          class="inline-flex items-center px-2 py-0.5 rounded-full bg-rose-400/15 text-rose-300 font-semibold"
-                          x-text="'Chưa làm: ' + taskproofProgress[t.short_code].summary.missing"
-                        ></span>
-                        <span
-                          class="text-zinc-400 ml-1"
-                          x-text="'(Tổng ' + taskproofProgress[t.short_code].summary.total + ' người · mục tiêu ' + taskproofProgress[t.short_code].summary.required_count + ')'"
-                        ></span>
-                      </div>
-
-                      <div class="flex flex-wrap items-center gap-1.5">
-                        <div class="inline-flex rounded-lg bg-white/5 p-0.5 border border-white/10 text-[11px]">
-                          <button
-                            type="button"
-                            @click="taskproofProgressFilter[t.short_code] = 'all'"
-                            class="px-2 py-1 rounded-md font-semibold"
-                            :class="(taskproofProgressFilter[t.short_code] || 'all') === 'all' ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'"
-                          >Tất cả</button>
-                          <button
-                            type="button"
-                            @click="taskproofProgressFilter[t.short_code] = 'pending'"
-                            class="px-2 py-1 rounded-md font-semibold"
-                            :class="taskproofProgressFilter[t.short_code] === 'pending' ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'"
-                          >Chưa xong</button>
-                          <button
-                            type="button"
-                            @click="taskproofProgressFilter[t.short_code] = 'done'"
-                            class="px-2 py-1 rounded-md font-semibold"
-                            :class="taskproofProgressFilter[t.short_code] === 'done' ? 'bg-white/15 text-white' : 'text-zinc-400 hover:text-zinc-200'"
-                          >Đã xong</button>
-                        </div>
-                        <button
-                          type="button"
-                          @click.stop="fetchTaskProgress(t.short_code)"
-                          :disabled="taskproofProgressLoading[t.short_code]"
-                          class="px-2 py-1 rounded-lg text-[11px] font-semibold bg-white/5 hover:bg-white/10 text-zinc-200 disabled:opacity-60"
-                        >
-                          <span x-text="taskproofProgressLoading[t.short_code] ? 'Đang tải…' : 'Làm mới'"></span>
-                        </button>
-                      </div>
-                    </div>
-
-                    <p
-                      x-show="!taskproofProgress[t.short_code].cache_available && taskproofProgress[t.short_code].members.length === 0"
-                      class="text-xs text-zinc-400"
-                    >
-                      Chưa có danh sách thành viên nhóm. Bấm "Tải tên" ở mục trên (hoặc /nhac) để hiện danh sách người chưa làm.
-                    </p>
-
-                    <div
-                      x-show="taskproofProgress[t.short_code].members.length > 0"
-                      class="max-h-80 overflow-y-auto space-y-1.5 pr-1"
-                    >
-                      <template x-for="m in filteredProgressMembers(t.short_code)" :key="t.short_code + '-' + m.user_id">
-                        <div
-                          class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
-                          :class="m.status === 'done' ? 'border-emerald-400/20 bg-emerald-400/[0.05]' : (m.status === 'partial' ? 'border-amber-400/25 bg-amber-400/[0.06]' : 'border-white/[0.06] bg-white/[0.02]')"
-                        >
-                          <div class="flex items-center gap-2 min-w-0">
-                            <span class="font-medium text-zinc-100 truncate" x-text="m.display_name"></span>
-                            <span
-                              class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold shrink-0"
-                              :class="m.status === 'done' ? 'bg-emerald-400/15 text-emerald-300' : (m.status === 'partial' ? 'bg-amber-400/15 text-amber-300' : 'bg-rose-400/15 text-rose-300')"
-                              x-text="m.status === 'done' ? 'Đã xong' : (m.status === 'partial' ? ('Thiếu ' + m.missing_actions.map((a) => actionShortLabel(a)).join(', ')) : 'Chưa làm')"
-                            ></span>
-                          </div>
-
-                          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-                            <template x-if="taskproofProgress[t.short_code].mode === 'hybrid'">
-                              <div class="flex flex-wrap items-center gap-1.5">
-                                <template x-for="act in taskproofProgress[t.short_code].required_actions" :key="m.user_id + '-' + act">
-                                  <span
-                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
-                                    :class="m.done_actions.includes(act) ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
-                                    x-text="(m.done_actions.includes(act) ? '✓ ' : '✗ ') + actionShortLabel(act)"
-                                  ></span>
-                                </template>
-                              </div>
-                            </template>
-                            <template x-if="taskproofProgress[t.short_code].mode === 'sift'">
-                              <span
-                                class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border"
-                                :class="m.status === 'done' ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
-                                x-text="m.status === 'done' ? '✓ Đã nộp (SIFT)' : '✗ Chưa nộp'"
-                              ></span>
-                            </template>
-                          </div>
-                        </div>
-                      </template>
-
-                      <p
-                        x-show="filteredProgressMembers(t.short_code).length === 0"
-                        class="text-xs text-zinc-400 py-2"
-                      >Không có thành viên nào trong bộ lọc này.</p>
-                    </div>
-                  </div>
-                </template>
-              </div>
-            </div>
-          </template>
-
-          <p x-show="taskproofTasks.length === 0" class="py-4 text-zinc-400 text-sm">Chưa có việc nào.</p>
-        </div>
-      </div>
     </div>
 
   </main>
@@ -2831,8 +3083,18 @@
         schedules: [],
         configData: { squads: [], schedules: [], recipients: [] },
         expandedSchedules: { main_duty: true },
-        historyList: [],
-        historyFilter: 'all',
+        historyPages: { schedule: 1, patrol: 1, taskproof: 1 },
+        historyLists: {
+          schedule: { total: 0, entries: [] },
+          patrol: { total: 0, entries: [] },
+          taskproof: { total: 0, entries: [] },
+        },
+        historySummaryLoaded: false,
+        historySummary: {
+          schedules: { total: 0, success: 0, failure: 0, successRate: null, squads: [] },
+          patrol: { reminders: 0, schedulesSent: 0 },
+          taskproof: { success: 0, dong: 0, huy: 0 },
+        },
         confirmSendAllModal: false,
         toast: { show: false, message: '', type: 'success' },
         previewModal: { open: false, key: '', text: '', date: '', tab: '', targetMode: '', copied: false },
@@ -3066,6 +3328,43 @@
           return labels[action] || action;
         },
 
+        proofUrl(shortCode, submissionId) {
+          return '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/proofs/' + encodeURIComponent(submissionId);
+        },
+
+        proofCredits(proof, action) {
+          if (!proof || !proof.counted) return false;
+          if (action === 'like') return Boolean(proof.detected_like);
+          if (action === 'cmt') return Boolean(proof.detected_cmt);
+          if (action === 'share') return Boolean(proof.detected_share);
+          return false;
+        },
+
+        async undoProof(shortCode, submissionId, action, name) {
+          const label = action === 'submit' ? 'ảnh này' : this.actionShortLabel(action);
+          if (!confirm('Hoàn tác ' + label + ' của ' + name + '? Hành động này sẽ được tính là chưa làm.')) return;
+          try {
+            const res = await fetch(
+              '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/proofs/' + encodeURIComponent(submissionId) + '/undo',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action }),
+              }
+            );
+            const data = await this.readApiJson(res);
+            if (!data.success) {
+              this.showToast(data.error || 'Không hoàn tác được', 'error');
+              return;
+            }
+            this.taskproofProgress = { ...this.taskproofProgress, [shortCode]: data };
+            this.showToast('Đã hoàn tác ' + label + '. Tính là chưa làm.');
+            await this.fetchTaskproofData();
+          } catch (e) {
+            this.showToast(e.message, 'error');
+          }
+        },
+
         taskStatusBadgeClass(status) {
           const map = {
             collecting: 'bg-sky-400/15 text-sky-300 border-sky-400/30',
@@ -3139,7 +3438,6 @@
             patrol: 'Tuần tra',
             'leave-stats': 'Tranh thủ',
             taskproof: 'Minh chứng',
-            recipients: 'Nhóm nhận',
             config: 'Cài đặt',
             history: 'Nhật ký',
           };
@@ -3156,11 +3454,6 @@
           return this.schedules.filter(s => s.effectiveEnabled).length;
         },
 
-        get filteredHistory() {
-          if (this.historyFilter === 'all') return this.historyList;
-          return this.historyList.filter(item => item.result === this.historyFilter);
-        },
-
         async loadTab(tab, { force = false } = {}) {
           const now = Date.now();
           if (!force && this.tabLoadedAt[tab] && now - this.tabLoadedAt[tab] < TAB_FRESH_MS) {
@@ -3171,12 +3464,15 @@
             await Promise.all([this.fetchSchedules(), this.loadOverview()]);
           } else if (tab === 'leave-stats') {
             await this.fetchLeaveStats();
-          } else if (tab === 'recipients') {
-            await this.fetchRecipients();
-          } else if (tab === 'config') {
-            await Promise.all([this.fetchConfig(), this.fetchExternalDuty()]);
+          } else if (tab === 'config' || tab === 'recipients') {
+            await Promise.all([this.fetchConfig(), this.fetchExternalDuty(), this.fetchRecipients()]);
           } else if (tab === 'history') {
-            await this.fetchHistory();
+            await Promise.all([
+              this.fetchHistorySummary(),
+              this.fetchHistoryEntries('schedule'),
+              this.fetchHistoryEntries('patrol'),
+              this.fetchHistoryEntries('taskproof'),
+            ]);
           } else if (tab === 'patrol') {
             await this.fetchPatrolData();
           } else if (tab === 'taskproof') {
@@ -3185,9 +3481,14 @@
         },
 
         selectTab(tab) {
+          const jumpRecipients = tab === 'recipients';
+          if (jumpRecipients) tab = 'config';
           this.activeTab = tab;
           this.mobileMenuOpen = false;
           this.loadTab(tab, { force: false });
+          if (jumpRecipients) {
+            this.$nextTick(() => document.getElementById('nhom-nhan')?.scrollIntoView());
+          }
         },
 
         refreshCurrentTab() {
@@ -3623,16 +3924,138 @@
           }
         },
 
-        async fetchHistory() {
+        historyColumns: [
+          { kind: 'schedule', title: 'Lịch đã gửi' },
+          { kind: 'patrol', title: 'Lịch tuần tra đã gửi' },
+          { kind: 'taskproof', title: 'Minh chứng đã gửi' },
+        ],
+
+        historyPageCount(kind) {
+          const total = (this.historyLists[kind] && this.historyLists[kind].total) || 0;
+          return Math.max(1, Math.ceil(total / 30));
+        },
+
+        historyRange(kind) {
+          const total = (this.historyLists[kind] && this.historyLists[kind].total) || 0;
+          if (!total) return '0 mục';
+          const page = this.historyPages[kind] || 1;
+          const start = (page - 1) * 30 + 1;
+          const end = Math.min(page * 30, total);
+          return start + '–' + end + ' / ' + total;
+        },
+
+        historyResultLabel(result) {
+          const labels = {
+            success: 'Thành công',
+            failure: 'Thất bại',
+            reminder: 'Nhắc',
+            quota: 'Đủ việc',
+            dong: '/dong',
+            huy: '/huy',
+          };
+          return labels[result] || result;
+        },
+
+        historyResultClass(result) {
+          if (result === 'failure' || result === 'huy') return 'text-rose-400';
+          if (result === 'reminder') return 'text-amber-300';
+          if (result === 'dong') return 'text-sky-300';
+          return 'text-emerald-400';
+        },
+
+        async fetchHistoryEntries(kind) {
+          const page = this.historyPages[kind] || 1;
           try {
-            const res = await fetch('/api/history?limit=50');
+            const res = await fetch('/api/history/entries?kind=' + encodeURIComponent(kind) + '&page=' + page);
             const data = await this.readApiJson(res);
-            if (data.success) {
-              this.historyList = data.history;
+            if (!data.success) {
+              this.showToast(data.error || 'Không tải được nhật ký', 'error');
+              return;
+            }
+            this.historyLists[kind] = { total: data.total || 0, entries: data.entries || [] };
+            const pages = this.historyPageCount(kind);
+            if (page > pages) {
+              this.historyPages[kind] = pages;
+              await this.fetchHistoryEntries(kind);
             }
           } catch (e) {
             this.showToast(e.message, 'error');
           }
+        },
+
+        async changeHistoryPage(kind, delta) {
+          const next = (this.historyPages[kind] || 1) + delta;
+          if (next < 1 || next > this.historyPageCount(kind)) return;
+          this.historyPages[kind] = next;
+          await this.fetchHistoryEntries(kind);
+        },
+
+        async fetchHistorySummary() {
+          try {
+            const res = await fetch('/api/history/summary');
+            const data = await this.readApiJson(res);
+            if (data.success) {
+              this.historySummary = {
+                schedules: data.schedules,
+                patrol: data.patrol,
+                taskproof: data.taskproof,
+              };
+              this.historySummaryLoaded = true;
+            } else {
+              this.showToast(data.error || 'Không tải được thống kê nhật ký', 'error');
+            }
+          } catch (e) {
+            this.showToast(e.message, 'error');
+          }
+        },
+
+        fmtCount(n) {
+          if (!this.historySummaryLoaded) return '…';
+          return new Intl.NumberFormat('vi-VN').format(Number(n) || 0);
+        },
+
+        formatRate(rate) {
+          if (!this.historySummaryLoaded) return '…';
+          if (rate === null || rate === undefined) return '—';
+          return rate + '%';
+        },
+
+        pieBackground(slices) {
+          const parts = (slices || []).filter((slice) => slice.value > 0);
+          const total = parts.reduce((sum, slice) => sum + slice.value, 0);
+          if (!total) return '#3f3f46';
+          let cursor = 0;
+          const stops = parts.map((slice) => {
+            const start = cursor;
+            cursor += (slice.value / total) * 360;
+            return slice.color + ' ' + start + 'deg ' + cursor + 'deg';
+          });
+          return 'conic-gradient(' + stops.join(', ') + ')';
+        },
+
+        get scheduleSlices() {
+          const colors = ['#38BDF8', '#FBBF24', '#34D399', '#A78BFA', '#FB7185'];
+          const squads = (this.historySummary.schedules && this.historySummary.schedules.squads) || [];
+          return squads.map((squad, index) => ({
+            key: squad.key,
+            label: squad.label,
+            value: squad.total,
+            color: colors[index % colors.length],
+          }));
+        },
+
+        get taskproofSlices() {
+          const taskproof = this.historySummary.taskproof || { success: 0, dong: 0, huy: 0 };
+          return [
+            { key: 'success', label: 'Đủ việc', value: taskproof.success, color: '#34D399' },
+            { key: 'dong', label: '/dong', value: taskproof.dong, color: '#38BDF8' },
+            { key: 'huy', label: '/huy', value: taskproof.huy, color: '#FB7185' },
+          ];
+        },
+
+        get taskproofClosed() {
+          const taskproof = this.historySummary.taskproof || { success: 0, dong: 0, huy: 0 };
+          return Number(taskproof.success || 0) + Number(taskproof.dong || 0) + Number(taskproof.huy || 0);
         },
 
         applyExternalDutyPayload(dutyData) {
