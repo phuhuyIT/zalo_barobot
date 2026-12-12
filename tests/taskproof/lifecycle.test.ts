@@ -408,8 +408,12 @@ describe('task-proof listen/stop + auto-remind + stale-cancel (Step 8)', () => {
          VALUES ('s2', 't1', 'u2', 'B', 'https://img', 0.8, 2)`
       ).run();
       expect(closeTaskIfQuotaReached(db, 't1')).toBe(true);
-      const row = db.prepare(`SELECT status FROM tasks WHERE id = 't1'`).get() as { status: string };
+      const row = db.prepare(`SELECT status, close_reason FROM tasks WHERE id = 't1'`).get() as {
+        status: string;
+        close_reason: string;
+      };
       expect(row.status).toBe('completed');
+      expect(row.close_reason).toBe('quota');
       db.close();
     });
 
@@ -483,10 +487,11 @@ describe('task-proof listen/stop + auto-remind + stale-cancel (Step 8)', () => {
       insertTask(db, { id: 'task-1', code: 'ABC123', status: 'collecting' });
       expect(completeTask(db, 'task-1')).toBe(true);
       const row = db
-        .prepare(`SELECT status, reported_at FROM tasks WHERE id = 'task-1'`)
-        .get() as { status: string; reported_at: number | null };
+        .prepare(`SELECT status, reported_at, close_reason FROM tasks WHERE id = 'task-1'`)
+        .get() as { status: string; reported_at: number | null; close_reason: string };
       expect(row.status).toBe('completed');
       expect(row.reported_at).toBeNull();
+      expect(row.close_reason).toBe('dong');
 
       const sendMessage = vi.fn().mockResolvedValue({});
       const doComplete = vi.fn().mockReturnValue(true);

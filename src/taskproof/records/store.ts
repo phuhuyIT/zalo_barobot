@@ -234,6 +234,7 @@ export function ensureTaskV2Columns(database: Database.Database): void {
     ['required_actions', `required_actions TEXT NOT NULL DEFAULT '["like"]'`],
     ['sample_meta', 'sample_meta TEXT'],
     ['engine', `engine TEXT NOT NULL DEFAULT 'hybrid'`],
+    ['close_reason', 'close_reason TEXT'],
   ]);
 }
 

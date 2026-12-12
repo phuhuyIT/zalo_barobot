@@ -151,7 +151,10 @@ export function deleteTaskProofDir(taskId: string, proofDir: string = getProofDi
 
 export function countDistinctSubmitters(db: Database.Database, taskId: string): number {
   const row = db
-    .prepare(`SELECT COUNT(DISTINCT uid_from) AS n FROM submissions WHERE task_id = ?`)
+    .prepare(
+      `SELECT COUNT(DISTINCT uid_from) AS n FROM submissions
+       WHERE task_id = ? AND (verdict IS NULL OR verdict != 'UNDO')`
+    )
     .get(taskId) as { n: number };
   return Number(row?.n || 0);
 }
@@ -177,6 +180,17 @@ function countMembersTowardQuota(
   return Number(row?.n || 0);
 }
 
+const closeReasonReady = new WeakMap<Database.Database, boolean>();
+
+function tasksHaveCloseReason(db: Database.Database): boolean {
+  const cached = closeReasonReady.get(db);
+  if (cached !== undefined) return cached;
+  const cols = db.prepare(`PRAGMA table_info(tasks)`).all() as Array<{ name: string }>;
+  const ready = cols.some((col) => col.name === 'close_reason');
+  closeReasonReady.set(db, ready);
+  return ready;
+}
+
 export function closeTaskIfQuotaReached(db: Database.Database, taskId: string): boolean {
   const task = db
     .prepare(`SELECT required_count, status, engine FROM tasks WHERE id = ?`)
@@ -184,12 +198,12 @@ export function closeTaskIfQuotaReached(db: Database.Database, taskId: string): 
   if (!task) return false;
   if (task.status !== 'collecting' && task.status !== 'overdue') return false;
   if (countMembersTowardQuota(db, taskId, task.engine) < task.required_count) return false;
-  const result = db
-    .prepare(
-      `UPDATE tasks SET status = 'completed'
+  const sql = tasksHaveCloseReason(db)
+    ? `UPDATE tasks SET status = 'completed', close_reason = 'quota'
        WHERE id = ? AND status IN ('collecting', 'overdue')`
-    )
-    .run(taskId);
+    : `UPDATE tasks SET status = 'completed'
+       WHERE id = ? AND status IN ('collecting', 'overdue')`;
+  const result = db.prepare(sql).run(taskId);
   return Number(result.changes || 0) > 0;
 }
 
@@ -197,12 +211,12 @@ export function closeTaskIfQuotaReached(db: Database.Database, taskId: string): 
  * /dong: status=completed, để reported_at NULL — T6 gửi báo cáo rồi mới xóa proofs.
  */
 export function completeTask(db: Database.Database, taskId: string): boolean {
-  const result = db
-    .prepare(
-      `UPDATE tasks SET status = 'completed'
+  const sql = tasksHaveCloseReason(db)
+    ? `UPDATE tasks SET status = 'completed', close_reason = 'dong'
        WHERE id = ? AND status IN ('collecting', 'overdue')`
-    )
-    .run(taskId);
+    : `UPDATE tasks SET status = 'completed'
+       WHERE id = ? AND status IN ('collecting', 'overdue')`;
+  const result = db.prepare(sql).run(taskId);
   return Number(result.changes || 0) > 0;
 }
 
@@ -212,15 +226,23 @@ export function completeTask(db: Database.Database, taskId: string): boolean {
 export function cancelTask(
   db: Database.Database,
   taskId: string,
-  opts: { proofDir?: string } = {}
+  opts: { proofDir?: string; closeReason?: 'huy' | 'stale' } = {}
 ): boolean {
+  const closeReason = opts.closeReason === 'stale' ? 'stale' : 'huy';
   const changed = db.transaction(() => {
-    const result = db
-      .prepare(
-        `UPDATE tasks SET status = 'cancelled'
-         WHERE id = ? AND status IN ('collecting', 'overdue')`
-      )
-      .run(taskId);
+    const result = tasksHaveCloseReason(db)
+      ? db
+          .prepare(
+            `UPDATE tasks SET status = 'cancelled', close_reason = ?
+             WHERE id = ? AND status IN ('collecting', 'overdue')`
+          )
+          .run(closeReason, taskId)
+      : db
+          .prepare(
+            `UPDATE tasks SET status = 'cancelled'
+             WHERE id = ? AND status IN ('collecting', 'overdue')`
+          )
+          .run(taskId);
     if (!result.changes) return false;
     db.prepare(`DELETE FROM submissions WHERE task_id = ?`).run(taskId);
     return true;
@@ -248,7 +270,7 @@ export function cancelStaleTasks(
     const cancelled: StaleCancelRow[] = [];
     for (const row of rows) {
       if (!isTaskStale(row.created_at, now, staleAfterMs)) continue;
-      if (cancelTask(db, row.id, { proofDir: opts.proofDir })) {
+      if (cancelTask(db, row.id, { proofDir: opts.proofDir, closeReason: 'stale' })) {
         cancelled.push({ id: row.id, short_code: row.short_code });
       }
     }

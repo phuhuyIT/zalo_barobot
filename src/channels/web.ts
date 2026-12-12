@@ -27,6 +27,7 @@ import {
 } from '../store';
 import { fetchLeaveStats, getVietnamTimeParts } from '../sheets';
 import { RuntimeConfigOverride } from '../types';
+import { buildHistorySummary, listHistoryEntries, HistoryListKind } from '../store/historySummary';
 import {
   getPatrolMembers,
   addPatrolMember,
@@ -433,6 +434,40 @@ webRouter.get('/api/leave-stats', async (req: Request, res: Response) => {
       data,
       scheduleKey: 'leave_stats',
     });
+  } catch (error: unknown) {
+    handleRouteError(res, error);
+  }
+});
+
+/**
+ * GET /api/history/summary - Tổng hợp lịch, tuần tra, minh chứng cho tab Nhật ký.
+ */
+webRouter.get('/api/history/summary', (_req: Request, res: Response) => {
+  try {
+    const summary = buildHistorySummary(getDatabase(), getConfig());
+    res.json({ success: true, ...summary });
+  } catch (error: unknown) {
+    handleRouteError(res, error);
+  }
+});
+
+/**
+ * GET /api/history/entries?kind=schedule|patrol|taskproof&page=1
+ * 30 dòng mỗi trang, mỗi cột một trang riêng.
+ */
+webRouter.get('/api/history/entries', (req: Request, res: Response) => {
+  try {
+    const kind = String(req.query.kind || '');
+    if (kind !== 'schedule' && kind !== 'patrol' && kind !== 'taskproof') {
+      res.status(400).json({
+        success: false,
+        error: 'kind phải là schedule, patrol hoặc taskproof.',
+      });
+      return;
+    }
+    const page = Math.max(1, parseInt(String(req.query.page || '1'), 10) || 1);
+    const data = listHistoryEntries(getDatabase(), getConfig(), kind as HistoryListKind, page);
+    res.json({ success: true, ...data });
   } catch (error: unknown) {
     handleRouteError(res, error);
   }
