@@ -2460,20 +2460,38 @@
                             <template x-if="taskproofProgress[t.short_code].mode === 'hybrid'">
                               <div class="flex flex-wrap items-center gap-1.5">
                                 <template x-for="act in taskproofProgress[t.short_code].required_actions" :key="m.user_id + '-' + act">
-                                  <span
-                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
-                                    :class="m.done_actions.includes(act) ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
-                                    x-text="(m.done_actions.includes(act) ? '✓ ' : '✗ ') + actionShortLabel(act)"
-                                  ></span>
+                                  <span class="inline-flex items-center gap-1">
+                                    <span
+                                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                                      :class="m.done_actions.includes(act) ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
+                                      x-text="(m.done_actions.includes(act) ? '✓ ' : '✗ ') + actionShortLabel(act)"
+                                    ></span>
+                                    <button
+                                      type="button"
+                                      class="btn"
+                                      style="min-height: 48px;"
+                                      x-show="(t.status === 'collecting' || t.status === 'overdue') && m.done_actions.includes(act)"
+                                      @click.stop="undoMemberAction(t.short_code, m, act)"
+                                    >Hoàn tác</button>
+                                  </span>
                                 </template>
                               </div>
                             </template>
                             <template x-if="taskproofProgress[t.short_code].mode === 'sift'">
-                              <span
-                                class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border"
-                                :class="m.status === 'done' ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
-                                x-text="m.status === 'done' ? '✓ Đã nộp (SIFT)' : '✗ Chưa nộp'"
-                              ></span>
+                              <span class="inline-flex items-center gap-1">
+                                <span
+                                  class="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                                  :class="m.status === 'done' ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
+                                  x-text="m.status === 'done' ? '✓ Đã nộp (SIFT)' : '✗ Chưa nộp'"
+                                ></span>
+                                <button
+                                  type="button"
+                                  class="btn"
+                                  style="min-height: 48px;"
+                                  x-show="(t.status === 'collecting' || t.status === 'overdue') && m.status === 'done'"
+                                  @click.stop="undoMemberAction(t.short_code, m, 'submit')"
+                                >Hoàn tác</button>
+                              </span>
                             </template>
                           </div>
                           </div>
@@ -2497,16 +2515,27 @@
                                   />
                                 </a>
                                 <div class="flex flex-wrap gap-1.5">
-                                  <template x-for="act in ['like', 'cmt', 'share']" :key="proof.id + '-' + act">
-                                    <button
-                                      type="button"
-                                      class="btn"
-                                      style="min-height: 48px;"
-                                      x-show="proofCredits(proof, act)"
-                                      @click.stop="undoProof(t.short_code, proof.id, act, m.display_name)"
-                                      x-text="'Hoàn tác ' + actionShortLabel(act)"
-                                    ></button>
-                                  </template>
+                                  <button
+                                    type="button"
+                                    class="btn"
+                                    style="min-height: 48px;"
+                                    x-show="proofCredits(proof, 'like')"
+                                    @click.stop="undoProof(t.short_code, proof.id, 'like', m.display_name)"
+                                  >Hoàn tác Like</button>
+                                  <button
+                                    type="button"
+                                    class="btn"
+                                    style="min-height: 48px;"
+                                    x-show="proofCredits(proof, 'cmt')"
+                                    @click.stop="undoProof(t.short_code, proof.id, 'cmt', m.display_name)"
+                                  >Hoàn tác Bình luận</button>
+                                  <button
+                                    type="button"
+                                    class="btn"
+                                    style="min-height: 48px;"
+                                    x-show="proofCredits(proof, 'share')"
+                                    @click.stop="undoProof(t.short_code, proof.id, 'share', m.display_name)"
+                                  >Hoàn tác Chia sẻ</button>
                                   <button
                                     type="button"
                                     class="btn"
@@ -3341,17 +3370,32 @@
         },
 
         async undoProof(shortCode, submissionId, action, name) {
+          await this.postProofUndo(
+            '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/proofs/' + encodeURIComponent(submissionId) + '/undo',
+            shortCode,
+            action,
+            name
+          );
+        },
+
+        async undoMemberAction(shortCode, member, action) {
+          await this.postProofUndo(
+            '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/members/' + encodeURIComponent(member.user_id) + '/undo',
+            shortCode,
+            action,
+            member.display_name
+          );
+        },
+
+        async postProofUndo(url, shortCode, action, name) {
           const label = action === 'submit' ? 'ảnh này' : this.actionShortLabel(action);
           if (!confirm('Hoàn tác ' + label + ' của ' + name + '? Hành động này sẽ được tính là chưa làm.')) return;
           try {
-            const res = await fetch(
-              '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/proofs/' + encodeURIComponent(submissionId) + '/undo',
-              {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action }),
-              }
-            );
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action }),
+            });
             const data = await this.readApiJson(res);
             if (!data.success) {
               this.showToast(data.error || 'Không hoàn tác được', 'error');

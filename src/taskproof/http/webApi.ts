@@ -27,7 +27,7 @@ import {
 } from '../records/settings';
 import { listRecentTasks } from '../records/tasks';
 import { getTaskProgressDetail } from '../records/taskProgress';
-import { undoCollectedProof, UndoProofAction } from '../records/undoProof';
+import { undoCollectedProof, undoMemberAction, UndoProofAction } from '../records/undoProof';
 import { getTaskByExactShortCode } from '../commands/shortCode';
 import { kickTaskCompletionReport } from '../records/report';
 import { SIFT_FALLBACK_NOTE } from '../engineMode';
@@ -241,6 +241,35 @@ taskproofWebRouter.post(
         return;
       }
       const result = undoCollectedProof(getDatabase(), task.id, submissionId, action);
+      if (!result.ok) {
+        res.status(result.status).json({ success: false, error: result.error });
+        return;
+      }
+      const detail = getTaskProgressDetail(task.id);
+      res.json({ success: true, ...detail });
+    } catch (error: unknown) {
+      handleRouteError(res, error);
+    }
+  }
+);
+
+taskproofWebRouter.post(
+  '/api/taskproof/tasks/:shortCode/members/:uid/undo',
+  (req: Request, res: Response) => {
+    try {
+      const code = String(req.params.shortCode || '');
+      const uid = decodeURIComponent(String(req.params.uid || ''));
+      const action = String((req.body || {}).action || '') as UndoProofAction;
+      if (!UNDO_ACTIONS.has(action)) {
+        res.status(400).json({ success: false, error: 'Hành động không hợp lệ.' });
+        return;
+      }
+      const task = getTaskByExactShortCode(getDatabase(), code);
+      if (!task) {
+        res.status(404).json({ success: false, error: 'Không tìm thấy việc.' });
+        return;
+      }
+      const result = undoMemberAction(getDatabase(), task.id, uid, action);
       if (!result.ok) {
         res.status(result.status).json({ success: false, error: result.error });
         return;

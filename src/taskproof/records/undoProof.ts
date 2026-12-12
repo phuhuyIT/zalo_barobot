@@ -98,35 +98,64 @@ export function undoCollectedProof(
   return run();
 }
 
-function recomputeMemberProgress(db: Database.Database, task: TaskRow, uidFrom: string): void {
-  const clean = stripMemberId(uidFrom) || uidFrom;
-  const flags = db
+function personKey(uid: string): string {
+  return stripMemberId(uid) || uid.trim();
+}
+
+interface StoredProof {
+  id: string;
+  uid_from: string;
+  detected_like: number;
+  detected_cmt: number;
+  detected_share: number;
+  proof_origin: string | null;
+  verdict: string | null;
+  created_at: number;
+}
+
+function storedProofs(db: Database.Database, taskId: string): StoredProof[] {
+  return db
     .prepare(
-      `SELECT
-         MAX(CASE WHEN detected_like = 1 THEN 1 ELSE 0 END) AS has_liked,
-         MAX(CASE WHEN detected_cmt = 1 THEN 1 ELSE 0 END) AS has_commented,
-         MAX(CASE WHEN detected_share = 1 THEN 1 ELSE 0 END) AS has_shared
+      `SELECT id, uid_from, detected_like, detected_cmt, detected_share, proof_origin, verdict, created_at
        FROM submissions
        WHERE task_id = ?
-         AND (uid_from = ? OR uid_from = ?)
-         AND (proof_origin IS NULL OR proof_origin = 'group')
-         AND (verdict IS NULL OR verdict != 'UNDO')`
+       ORDER BY created_at DESC, id DESC`
     )
-    .get(task.id, uidFrom, clean) as {
-    has_liked: number | null;
-    has_commented: number | null;
-    has_shared: number | null;
-  };
-  const liked = Number(flags?.has_liked || 0) === 1 ? 1 : 0;
-  const commented = Number(flags?.has_commented || 0) === 1 ? 1 : 0;
-  const shared = Number(flags?.has_shared || 0) === 1 ? 1 : 0;
+    .all(taskId) as StoredProof[];
+}
+
+function countedProofsFor(db: Database.Database, taskId: string, uid: string): StoredProof[] {
+  const clean = personKey(uid);
+  return storedProofs(db, taskId).filter(
+    (row) =>
+      row.proof_origin !== 'sample' &&
+      row.verdict !== 'UNDO' &&
+      personKey(row.uid_from) === clean
+  );
+}
+
+function recomputeMemberProgress(db: Database.Database, task: TaskRow, uidFrom: string): void {
+  const clean = personKey(uidFrom);
+  let liked = 0;
+  let commented = 0;
+  let shared = 0;
+  for (const row of countedProofsFor(db, task.id, clean)) {
+    if (row.detected_like === 1) liked = 1;
+    if (row.detected_cmt === 1) commented = 1;
+    if (row.detected_share === 1) shared = 1;
+  }
   const required = requiredActions(task.required_actions);
   const needLike = required.includes('like') ? 1 : 0;
   const needCmt = required.includes('cmt') ? 1 : 0;
   const needShare = required.includes('share') ? 1 : 0;
   const done = liked >= needLike && commented >= needCmt && shared >= needShare ? 1 : 0;
   const now = Date.now();
-  db.prepare(
+  const targets = (
+    db.prepare(`SELECT uid_from FROM task_member_progress WHERE task_id = ?`).all(task.id) as Array<{
+      uid_from: string;
+    }>
+  ).filter((row) => personKey(row.uid_from) === clean);
+  const update = db.prepare(
     `UPDATE task_member_progress
      SET has_liked = ?,
          has_commented = ?,
@@ -134,6 +163,87 @@ function recomputeMemberProgress(db: Database.Database, task: TaskRow, uidFrom: 
          is_completed = ?,
          completed_at = CASE WHEN ? = 1 THEN COALESCE(completed_at, ?) ELSE NULL END,
          updated_at = ?
-     WHERE task_id = ? AND (uid_from = ? OR uid_from = ?)`
-  ).run(liked, commented, shared, done, done, now, now, task.id, uidFrom, clean);
+     WHERE task_id = ? AND uid_from = ?`
+  );
+  for (const target of targets) {
+    update.run(liked, commented, shared, done, done, now, now, task.id, target.uid_from);
+  }
+}
+
+function loadOpenTask(db: Database.Database, taskId: string): TaskRow | UndoProofResult {
+  const task = db
+    .prepare(`SELECT id, status, required_actions FROM tasks WHERE id = ?`)
+    .get(taskId) as TaskRow | undefined;
+  if (!task) return { ok: false, status: 404, error: 'Không tìm thấy việc.' };
+  if (task.status !== 'collecting' && task.status !== 'overdue') {
+    return { ok: false, status: 409, error: 'Chỉ hoàn tác khi việc đang mở. Ảnh đã xóa sau khi đóng.' };
+  }
+  return task;
+}
+
+/**
+ * Hoàn tác lần tín dụng tiếp theo của một hành động.
+ * Nút còn lại chừng nào hành động vẫn đang tính là đã làm.
+ */
+export function undoMemberAction(
+  db: Database.Database,
+  taskId: string,
+  uid: string,
+  action: UndoProofAction
+): UndoProofResult {
+  const task = loadOpenTask(db, taskId);
+  if (!('id' in task)) return task;
+  const mine = countedProofsFor(db, taskId, uid);
+  if (action === 'submit') {
+    const next = mine[0];
+    if (!next) return { ok: false, status: 409, error: 'Không còn ảnh đang tính.' };
+    return undoCollectedProof(db, taskId, next.id, 'submit');
+  }
+  const flagged = mine.find((row) =>
+    action === 'like' ? row.detected_like === 1 : action === 'cmt' ? row.detected_cmt === 1 : row.detected_share === 1
+  );
+  if (flagged) return undoCollectedProof(db, taskId, flagged.id, action);
+
+  const clean = personKey(uid);
+  const rows = db
+    .prepare(
+      `SELECT uid_from, has_liked, has_commented, has_shared
+       FROM task_member_progress WHERE task_id = ?`
+    )
+    .all(taskId) as Array<{
+    uid_from: string;
+    has_liked: number;
+    has_commented: number;
+    has_shared: number;
+  }>;
+  const stillDone = rows.filter((row) => {
+    if (personKey(row.uid_from) !== clean) return false;
+    if (action === 'like') return row.has_liked === 1;
+    if (action === 'cmt') return row.has_commented === 1;
+    return row.has_shared === 1;
+  });
+  if (stillDone.length === 0) {
+    return { ok: false, status: 409, error: 'Hành động này đã là chưa làm.' };
+  }
+  const now = Date.now();
+  const required = requiredActions(task.required_actions);
+  for (const row of stillDone) {
+    const liked = action === 'like' ? 0 : row.has_liked;
+    const commented = action === 'cmt' ? 0 : row.has_commented;
+    const shared = action === 'share' ? 0 : row.has_shared;
+    const done =
+      liked >= (required.includes('like') ? 1 : 0) &&
+      commented >= (required.includes('cmt') ? 1 : 0) &&
+      shared >= (required.includes('share') ? 1 : 0)
+        ? 1
+        : 0;
+    db.prepare(
+      `UPDATE task_member_progress
+       SET has_liked = ?, has_commented = ?, has_shared = ?, is_completed = ?,
+           completed_at = CASE WHEN ? = 1 THEN completed_at ELSE NULL END,
+           updated_at = ?
+       WHERE task_id = ? AND uid_from = ?`
+    ).run(liked, commented, shared, done, done, now, taskId, row.uid_from);
+  }
+  return { ok: true };
 }
