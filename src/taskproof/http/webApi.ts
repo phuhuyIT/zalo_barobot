@@ -196,12 +196,12 @@ taskproofWebRouter.get(
       }
       const row = getDatabase()
         .prepare(
-          `SELECT stored_path, proof_origin FROM submissions WHERE id = ? AND task_id = ?`
+          `SELECT stored_path, proof_origin, verdict FROM submissions WHERE id = ? AND task_id = ?`
         )
         .get(submissionId, task.id) as
-        | { stored_path: string | null; proof_origin: string | null }
+        | { stored_path: string | null; proof_origin: string | null; verdict: string | null }
         | undefined;
-      if (!row?.stored_path || row.proof_origin === 'sample') {
+      if (!row?.stored_path || row.proof_origin === 'sample' || row.verdict === 'UNDO') {
         res.status(404).json({ success: false, error: 'not_found' });
         return;
       }
@@ -216,7 +216,7 @@ taskproofWebRouter.get(
         return;
       }
       res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Cache-Control', 'private, max-age=60');
+      res.setHeader('Cache-Control', 'private, no-store');
       fs.createReadStream(resolved).pipe(res);
     } catch (error: unknown) {
       handleRouteError(res, error);

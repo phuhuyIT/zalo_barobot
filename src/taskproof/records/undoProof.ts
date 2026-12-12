@@ -1,11 +1,16 @@
 /**
  * Hoàn tác một hành động mà ảnh thu được gán nhầm, khi task còn đang mở.
- * Ảnh giữ lại để xem. Hành động đó được tính lại là chưa làm.
+ * Hành động đó được tính lại là chưa làm. Khi ảnh không còn tính hành động nào,
+ * file JPEG được xóa và đường dẫn bị bỏ để trang không giữ ảnh trong bộ nhớ.
  */
 
+import fs from 'fs';
+import path from 'path';
 import Database from 'better-sqlite3';
 import { ActionType, parseActionsJson } from '../actionParser';
+import { getProofDir } from '../env';
 import { stripMemberId } from '../worker/memberCache';
+import { proofDirectory } from './proofPath';
 
 export type UndoProofAction = 'like' | 'cmt' | 'share' | 'submit';
 
@@ -25,6 +30,7 @@ interface SubmissionRow {
   uid_from: string;
   proof_origin: string | null;
   verdict: string | null;
+  stored_path: string | null;
   detected_like: number;
   detected_cmt: number;
   detected_share: number;
@@ -57,7 +63,8 @@ export function undoCollectedProof(
 
   const submission = db
     .prepare(
-      `SELECT id, task_id, uid_from, proof_origin, verdict, detected_like, detected_cmt, detected_share
+      `SELECT id, task_id, uid_from, proof_origin, verdict, stored_path,
+              detected_like, detected_cmt, detected_share
        FROM submissions WHERE id = ? AND task_id = ?`
     )
     .get(submissionId, taskId) as SubmissionRow | undefined;
@@ -92,10 +99,49 @@ export function undoCollectedProof(
       );
     }
 
+    const fresh = db
+      .prepare(
+        `SELECT detected_like, detected_cmt, detected_share, stored_path
+         FROM submissions WHERE id = ? AND task_id = ?`
+      )
+      .get(submissionId, taskId) as
+      | {
+          detected_like: number;
+          detected_cmt: number;
+          detected_share: number;
+          stored_path: string | null;
+        }
+      | undefined;
+    const spent =
+      action === 'submit' ||
+      !fresh ||
+      (fresh.detected_like === 0 && fresh.detected_cmt === 0 && fresh.detected_share === 0);
+    if (spent) {
+      const storedPath = fresh?.stored_path ?? submission.stored_path;
+      db.prepare(
+        `UPDATE submissions SET verdict = 'UNDO', stored_path = NULL WHERE id = ? AND task_id = ?`
+      ).run(submissionId, taskId);
+      releaseProofFile(task.id, storedPath);
+    }
+
     recomputeMemberProgress(db, task, submission.uid_from);
     return { ok: true };
   });
   return run();
+}
+
+/** Xóa JPEG đã thu chỉ khi đường dẫn nằm trong thư mục minh chứng của việc. */
+function releaseProofFile(taskId: string, storedPath: string | null): void {
+  if (!storedPath) return;
+  let root: string;
+  try {
+    root = proofDirectory(getProofDir(), taskId);
+  } catch {
+    return;
+  }
+  const resolved = path.resolve(storedPath);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) return;
+  fs.rmSync(resolved, { force: true });
 }
 
 function personKey(uid: string): string {

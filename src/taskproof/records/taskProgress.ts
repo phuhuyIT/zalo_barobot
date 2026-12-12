@@ -245,7 +245,7 @@ export function getTaskProgressDetail(
     if (!key) continue;
     const counted = row.verdict !== 'UNDO';
     if (counted && !submissionByUid.has(key)) submissionByUid.set(key, row);
-    if (!taskOpen) continue;
+    if (!taskOpen || !counted) continue;
     const list = proofsByUid.get(key) || [];
     list.push({
       id: row.id,

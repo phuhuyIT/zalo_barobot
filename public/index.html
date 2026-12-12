@@ -561,6 +561,71 @@
       margin-top: auto;
     }
 
+    @property --fade-start {
+      syntax: "<length>";
+      inherits: false;
+      initial-value: 0px;
+    }
+
+    @property --fade-end {
+      syntax: "<length>";
+      inherits: false;
+      initial-value: 0px;
+    }
+
+    .proof-row {
+      display: flex;
+      flex-direction: row;
+      flex-wrap: nowrap;
+      align-items: flex-start;
+      gap: 0.75rem;
+      overflow-x: auto;
+      overscroll-behavior-x: contain;
+      touch-action: manipulation;
+      padding-bottom: 0.25rem;
+      --fade-size: 1.5rem;
+      scroll-padding-inline: var(--fade-size);
+      --fade-dir: right;
+      --fade-start-pos: 0;
+      --fade-end-pos: 100%;
+      mask:
+        linear-gradient(black, black) no-clip subtract,
+        linear-gradient(to var(--fade-dir), black, transparent) var(--fade-start-pos) 0 / var(--fade-start) 100% no-repeat no-clip,
+        linear-gradient(to var(--fade-dir), transparent, black) var(--fade-end-pos) 0 / var(--fade-end) 100% no-repeat no-clip;
+      animation: reveal-fade-start linear both, hide-fade-end linear both;
+      animation-timeline: scroll(self inline);
+      animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+    }
+
+    .proof-row:dir(rtl) {
+      --fade-dir: left;
+      --fade-start-pos: 100%;
+      --fade-end-pos: 0;
+    }
+
+    .proof-shot {
+      flex: 0 0 auto;
+      width: 15rem;
+      margin: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 0.5rem;
+    }
+
+    .proof-shot img {
+      width: 100%;
+      height: 10rem;
+      object-fit: contain;
+    }
+
+    @keyframes reveal-fade-start {
+      to { --fade-start: var(--fade-size); }
+    }
+
+    @keyframes hide-fade-end {
+      from { --fade-end: var(--fade-size); }
+    }
+
     @media (min-width: 1024px) {
       .history-split {
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -2460,20 +2525,11 @@
                             <template x-if="taskproofProgress[t.short_code].mode === 'hybrid'">
                               <div class="flex flex-wrap items-center gap-1.5">
                                 <template x-for="act in taskproofProgress[t.short_code].required_actions" :key="m.user_id + '-' + act">
-                                  <span class="inline-flex items-center gap-1">
-                                    <span
-                                      class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
-                                      :class="m.done_actions.includes(act) ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
-                                      x-text="(m.done_actions.includes(act) ? '✓ ' : '✗ ') + actionShortLabel(act)"
-                                    ></span>
-                                    <button
-                                      type="button"
-                                      class="btn"
-                                      style="min-height: 48px;"
-                                      x-show="(t.status === 'collecting' || t.status === 'overdue') && m.done_actions.includes(act)"
-                                      @click.stop="undoMemberAction(t.short_code, m, act)"
-                                    >Hoàn tác</button>
-                                  </span>
+                                  <span
+                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border"
+                                    :class="m.done_actions.includes(act) ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
+                                    x-text="(m.done_actions.includes(act) ? '✓ ' : '✗ ') + actionShortLabel(act)"
+                                  ></span>
                                 </template>
                               </div>
                             </template>
@@ -2484,13 +2540,6 @@
                                   :class="m.status === 'done' ? 'border-emerald-400/30 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/[0.03] text-zinc-400'"
                                   x-text="m.status === 'done' ? '✓ Đã nộp (SIFT)' : '✗ Chưa nộp'"
                                 ></span>
-                                <button
-                                  type="button"
-                                  class="btn"
-                                  style="min-height: 48px;"
-                                  x-show="(t.status === 'collecting' || t.status === 'overdue') && m.status === 'done'"
-                                  @click.stop="undoMemberAction(t.short_code, m, 'submit')"
-                                >Hoàn tác</button>
                               </span>
                             </template>
                           </div>
@@ -2499,9 +2548,10 @@
                             x-show="(t.status === 'collecting' || t.status === 'overdue') && m.proofs && m.proofs.length"
                             class="flex flex-col gap-2"
                           >
-                            <p class="text-[11px] text-zinc-400">Ảnh hệ thống đã thu. Ảnh bị xóa khi việc đóng.</p>
+                            <p class="text-[11px] text-zinc-400">Ảnh hệ thống đã thu. Hoàn tác sẽ xóa ảnh khỏi bộ nhớ. Ảnh cũng bị xóa khi việc đóng.</p>
+                            <div class="proof-row" tabindex="0" role="group" aria-label="Ảnh đã thu">
                             <template x-for="proof in m.proofs" :key="proof.id">
-                              <figure class="flex flex-col sm:flex-row gap-2 items-start m-0">
+                              <figure class="proof-shot">
                                 <a :href="proofUrl(t.short_code, proof.id)" target="_blank" rel="noopener noreferrer">
                                   <img
                                     :src="proofUrl(t.short_code, proof.id)"
@@ -2510,11 +2560,10 @@
                                     height="160"
                                     loading="lazy"
                                     decoding="async"
-                                    class="max-h-64 max-w-full rounded-lg border border-white/10 bg-black"
-                                    style="object-fit: contain;"
+                                    class="rounded-lg border border-white/10 bg-black"
                                   />
                                 </a>
-                                <div class="flex flex-wrap gap-1.5">
+                                <div class="flex flex-col gap-1.5">
                                   <button
                                     type="button"
                                     class="btn"
@@ -2543,10 +2592,10 @@
                                     x-show="taskproofProgress[t.short_code].mode === 'sift' && proof.counted && !proof.detected_like && !proof.detected_cmt && !proof.detected_share"
                                     @click.stop="undoProof(t.short_code, proof.id, 'submit', m.display_name)"
                                   >Không tính ảnh này</button>
-                                  <span x-show="!proof.counted" class="text-xs text-zinc-400 self-center">Không tính</span>
                                 </div>
                               </figure>
                             </template>
+                            </div>
                           </div>
                         </div>
                       </template>
@@ -3375,15 +3424,6 @@
             shortCode,
             action,
             name
-          );
-        },
-
-        async undoMemberAction(shortCode, member, action) {
-          await this.postProofUndo(
-            '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/members/' + encodeURIComponent(member.user_id) + '/undo',
-            shortCode,
-            action,
-            member.display_name
           );
         },
 
