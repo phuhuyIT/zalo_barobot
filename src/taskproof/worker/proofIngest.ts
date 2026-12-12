@@ -203,7 +203,8 @@ function findExistingSubmission(
   return db
     .prepare(
       `SELECT id, stored_path${origin} FROM submissions
-       WHERE task_id = ? AND (uid_from = ? OR uid_from = ?)`
+       WHERE task_id = ? AND (uid_from = ? OR uid_from = ?)
+         AND (verdict IS NULL OR verdict != 'UNDO')`
     )
     .get(taskId, uidFrom, clean) as
     | { id: string; stored_path: string | null; proof_origin?: string }

@@ -6,9 +6,13 @@
  * Đổi setting có hiệu lực lần xử lý tiếp theo (đọc DB mỗi lần).
  */
 
+import fs from 'fs';
+import path from 'path';
 import { Router, Request, Response } from 'express';
 import { rejectCrossOriginWrite } from '../../channels/auth';
 import { getDatabase } from '../../store';
+import { getProofDir } from '../env';
+import { proofDirectory } from '../records/proofPath';
 import { cancelTask, completeTask } from '../records/lifecycle';
 import { listTaskproofMembers } from '../records/members';
 import { deleteGroupMap, listGroupMaps, saveGroupMap } from '../records/maps';
@@ -23,6 +27,7 @@ import {
 } from '../records/settings';
 import { listRecentTasks } from '../records/tasks';
 import { getTaskProgressDetail } from '../records/taskProgress';
+import { undoCollectedProof, UndoProofAction } from '../records/undoProof';
 import { getTaskByExactShortCode } from '../commands/shortCode';
 import { kickTaskCompletionReport } from '../records/report';
 import { SIFT_FALLBACK_NOTE } from '../engineMode';
@@ -175,6 +180,78 @@ taskproofWebRouter.get('/api/taskproof/tasks/:shortCode/progress', (req: Request
     handleRouteError(res, error);
   }
 });
+
+const UNDO_ACTIONS = new Set<UndoProofAction>(['like', 'cmt', 'share', 'submit']);
+
+taskproofWebRouter.get(
+  '/api/taskproof/tasks/:shortCode/proofs/:submissionId',
+  (req: Request, res: Response) => {
+    try {
+      const code = String(req.params.shortCode || '');
+      const submissionId = String(req.params.submissionId || '');
+      const task = getTaskByExactShortCode(getDatabase(), code);
+      if (!task || (task.status !== 'collecting' && task.status !== 'overdue')) {
+        res.status(404).json({ success: false, error: 'not_found' });
+        return;
+      }
+      const row = getDatabase()
+        .prepare(
+          `SELECT stored_path, proof_origin FROM submissions WHERE id = ? AND task_id = ?`
+        )
+        .get(submissionId, task.id) as
+        | { stored_path: string | null; proof_origin: string | null }
+        | undefined;
+      if (!row?.stored_path || row.proof_origin === 'sample') {
+        res.status(404).json({ success: false, error: 'not_found' });
+        return;
+      }
+      const root = proofDirectory(getProofDir(), task.id);
+      const resolved = path.resolve(row.stored_path);
+      if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+        res.status(404).json({ success: false, error: 'not_found' });
+        return;
+      }
+      if (!fs.existsSync(resolved)) {
+        res.status(404).json({ success: false, error: 'not_found' });
+        return;
+      }
+      res.setHeader('Content-Type', 'image/jpeg');
+      res.setHeader('Cache-Control', 'private, max-age=60');
+      fs.createReadStream(resolved).pipe(res);
+    } catch (error: unknown) {
+      handleRouteError(res, error);
+    }
+  }
+);
+
+taskproofWebRouter.post(
+  '/api/taskproof/tasks/:shortCode/proofs/:submissionId/undo',
+  (req: Request, res: Response) => {
+    try {
+      const code = String(req.params.shortCode || '');
+      const submissionId = String(req.params.submissionId || '');
+      const action = String((req.body || {}).action || '') as UndoProofAction;
+      if (!UNDO_ACTIONS.has(action)) {
+        res.status(400).json({ success: false, error: 'Hành động không hợp lệ.' });
+        return;
+      }
+      const task = getTaskByExactShortCode(getDatabase(), code);
+      if (!task) {
+        res.status(404).json({ success: false, error: 'Không tìm thấy việc.' });
+        return;
+      }
+      const result = undoCollectedProof(getDatabase(), task.id, submissionId, action);
+      if (!result.ok) {
+        res.status(result.status).json({ success: false, error: result.error });
+        return;
+      }
+      const detail = getTaskProgressDetail(task.id);
+      res.json({ success: true, ...detail });
+    } catch (error: unknown) {
+      handleRouteError(res, error);
+    }
+  }
+);
 
 taskproofWebRouter.post('/api/taskproof/tasks/:shortCode/dong', async (req: Request, res: Response) => {
   try {

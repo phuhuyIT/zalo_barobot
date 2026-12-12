@@ -14,6 +14,15 @@ import { getTaskproofSetting } from './settings';
 
 export type MemberProgressStatus = 'done' | 'partial' | 'missing';
 
+export interface MemberProof {
+  id: string;
+  created_at: number;
+  detected_like: boolean;
+  detected_cmt: boolean;
+  detected_share: boolean;
+  counted: boolean;
+}
+
 export interface TaskMemberProgressItem {
   user_id: string;
   display_name: string;
@@ -25,6 +34,7 @@ export interface TaskMemberProgressItem {
   missing_actions: ActionType[];
   completed_at: number | null;
   updated_at: number | null;
+  proofs: MemberProof[];
 }
 
 export interface TaskProgressDetail {
@@ -163,16 +173,22 @@ export function getTaskProgressDetail(
 
   const submissionRows = db
     .prepare(
-      `SELECT uid_from, display_name, created_at, proof_origin
+      `SELECT id, uid_from, display_name, created_at, proof_origin, verdict,
+              detected_like, detected_cmt, detected_share
        FROM submissions
        WHERE task_id = ?
        ORDER BY created_at ASC`
     )
     .all(task.id) as Array<{
+    id: string;
     uid_from: string;
     display_name: string;
     created_at: number;
-    proof_origin: string;
+    proof_origin: string | null;
+    verdict: string | null;
+    detected_like: number;
+    detected_cmt: number;
+    detected_share: number;
   }>;
 
   const taskEngine: 'hybrid' | 'sift' = task.engine === 'sift' ? 'sift' : 'hybrid';
@@ -220,10 +236,26 @@ export function getTaskProgressDetail(
     if (key && !progressByUid.has(key)) progressByUid.set(key, row);
   }
 
+  const taskOpen = task.status === 'collecting' || task.status === 'overdue';
+  const proofsByUid = new Map<string, MemberProof[]>();
   const submissionByUid = new Map<string, (typeof submissionRows)[number]>();
   for (const row of submissionRows) {
+    if (row.proof_origin === 'sample') continue;
     const key = canonicalUid(row.uid_from);
-    if (key) submissionByUid.set(key, row);
+    if (!key) continue;
+    const counted = row.verdict !== 'UNDO';
+    if (counted && !submissionByUid.has(key)) submissionByUid.set(key, row);
+    if (!taskOpen) continue;
+    const list = proofsByUid.get(key) || [];
+    list.push({
+      id: row.id,
+      created_at: row.created_at,
+      detected_like: row.detected_like === 1,
+      detected_cmt: row.detected_cmt === 1,
+      detected_share: row.detected_share === 1,
+      counted,
+    });
+    proofsByUid.set(key, list);
   }
 
   const members: TaskMemberProgressItem[] = [];
@@ -262,6 +294,7 @@ export function getTaskProgressDetail(
         missing_actions: missingActions,
         completed_at: prog?.completed_at ?? null,
         updated_at: prog?.updated_at ?? null,
+        proofs: proofsByUid.get(key) || [],
       });
     } else {
       const sub = submissionByUid.get(key);
@@ -276,6 +309,7 @@ export function getTaskProgressDetail(
         missing_actions: [],
         completed_at: sub?.created_at ?? null,
         updated_at: sub?.created_at ?? null,
+        proofs: proofsByUid.get(key) || [],
       });
     }
   }

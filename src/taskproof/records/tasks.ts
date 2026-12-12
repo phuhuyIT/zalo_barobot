@@ -224,7 +224,8 @@ const TASK_SELECT = `
              THEN (SELECT COUNT(*) FROM task_member_progress p WHERE p.task_id = t.id AND p.is_completed = 1)
            WHEN t.engine = 'hybrid' AND t.status IN ('collecting', 'overdue')
              THEN 0
-           ELSE (SELECT COUNT(DISTINCT s.uid_from) FROM submissions s WHERE s.task_id = t.id)
+           ELSE (SELECT COUNT(DISTINCT s.uid_from) FROM submissions s
+                 WHERE s.task_id = t.id AND (s.verdict IS NULL OR s.verdict != 'UNDO'))
          END AS submitted_count
   FROM tasks t
   LEFT JOIN group_id_map m ON m.official_chat_id = t.official_chat_id

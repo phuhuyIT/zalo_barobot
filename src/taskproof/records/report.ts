@@ -151,7 +151,9 @@ export function listSubmissionsForTask(
   return db
     .prepare(
       `SELECT id, uid_from, display_name, image_url, stored_path, match_score, created_at
-       FROM submissions WHERE task_id = ? ORDER BY created_at ASC`
+       FROM submissions
+       WHERE task_id = ? AND (verdict IS NULL OR verdict != 'UNDO')
+       ORDER BY created_at ASC`
     )
     .all(taskId) as ReportSubmission[];
 }
