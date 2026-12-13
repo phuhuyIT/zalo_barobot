@@ -13,6 +13,12 @@ import { rejectCrossOriginWrite } from '../../channels/auth';
 import { getDatabase } from '../../store';
 import { getProofDir } from '../env';
 import { proofDirectory } from '../records/proofPath';
+import {
+  decodeImagePayload,
+  readableSamplePath,
+  replaceSubmissionImage,
+  replaceTaskSampleImage,
+} from '../records/replaceImage';
 import { cancelTask, completeTask } from '../records/lifecycle';
 import { listTaskproofMembers } from '../records/members';
 import { deleteGroupMap, listGroupMaps, saveGroupMap } from '../records/maps';
@@ -31,10 +37,22 @@ import { undoCollectedProof, undoMemberAction, UndoProofAction } from '../record
 import { getTaskByExactShortCode } from '../commands/shortCode';
 import { kickTaskCompletionReport } from '../records/report';
 import { SIFT_FALLBACK_NOTE } from '../engineMode';
-import { postEnsureListening, postEngineMode, postMaybeStop, postRefreshMembers } from './workerClient';
+import {
+  postEnsureListening,
+  postEngineMode,
+  postEvictSample,
+  postMaybeStop,
+  postRefreshMembers,
+} from './workerClient';
 
 export const taskproofWebRouter = Router();
 taskproofWebRouter.use(rejectCrossOriginWrite);
+
+function openTaskByCode(rawCode: string): { id: string } | null {
+  const task = getTaskByExactShortCode(getDatabase(), rawCode);
+  if (!task || (task.status !== 'collecting' && task.status !== 'overdue')) return null;
+  return task;
+}
 
 function handleRouteError(res: Response, error: unknown, statusCode = 500): void {
   const message = error instanceof Error ? error.message : String(error);
@@ -270,6 +288,93 @@ taskproofWebRouter.post(
         return;
       }
       const result = undoMemberAction(getDatabase(), task.id, uid, action);
+      if (!result.ok) {
+        res.status(result.status).json({ success: false, error: result.error });
+        return;
+      }
+      const detail = getTaskProgressDetail(task.id);
+      res.json({ success: true, ...detail });
+    } catch (error: unknown) {
+      handleRouteError(res, error);
+    }
+  }
+);
+
+taskproofWebRouter.get('/api/taskproof/tasks/:shortCode/sample', (req: Request, res: Response) => {
+  try {
+    const task = openTaskByCode(String(req.params.shortCode || ''));
+    if (!task) {
+      res.status(404).json({ success: false, error: 'not_found' });
+      return;
+    }
+    const stored = getDatabase()
+      .prepare(`SELECT sample_stored_path FROM tasks WHERE id = ?`)
+      .get(task.id) as { sample_stored_path: string | null } | undefined;
+    const filePath = readableSamplePath(task.id, stored?.sample_stored_path);
+    if (!filePath) {
+      res.status(404).json({ success: false, error: 'not_found' });
+      return;
+    }
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, no-store');
+    fs.createReadStream(filePath).pipe(res);
+  } catch (error: unknown) {
+    handleRouteError(res, error);
+  }
+});
+
+taskproofWebRouter.post('/api/taskproof/tasks/:shortCode/sample', async (req: Request, res: Response) => {
+  try {
+    const task = openTaskByCode(String(req.params.shortCode || ''));
+    if (!task) {
+      res.status(404).json({ success: false, error: 'Không tìm thấy việc đang mở.' });
+      return;
+    }
+    const decoded = decodeImagePayload((req.body || {}).image);
+    if (!decoded.ok) {
+      res.status(400).json({ success: false, error: decoded.error });
+      return;
+    }
+    const result = await replaceTaskSampleImage(getDatabase(), task.id, decoded.image);
+    if (!result.ok) {
+      res.status(result.status).json({ success: false, error: result.error });
+      return;
+    }
+    let cacheCleared = false;
+    try {
+      const evicted = await postEvictSample(task.id);
+      cacheCleared = evicted.status >= 200 && evicted.status < 300;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.warn('[TaskProof] Không xóa được ảnh mẫu cũ trên tài khoản phụ:', msg);
+    }
+    const detail = getTaskProgressDetail(task.id);
+    res.json({ success: true, cache_cleared: cacheCleared, ...detail });
+  } catch (error: unknown) {
+    handleRouteError(res, error);
+  }
+});
+
+taskproofWebRouter.post(
+  '/api/taskproof/tasks/:shortCode/proofs/:submissionId/image',
+  async (req: Request, res: Response) => {
+    try {
+      const task = openTaskByCode(String(req.params.shortCode || ''));
+      if (!task) {
+        res.status(404).json({ success: false, error: 'Không tìm thấy việc đang mở.' });
+        return;
+      }
+      const decoded = decodeImagePayload((req.body || {}).image);
+      if (!decoded.ok) {
+        res.status(400).json({ success: false, error: decoded.error });
+        return;
+      }
+      const result = await replaceSubmissionImage(
+        getDatabase(),
+        task.id,
+        String(req.params.submissionId || ''),
+        decoded.image
+      );
       if (!result.ok) {
         res.status(result.status).json({ success: false, error: result.error });
         return;

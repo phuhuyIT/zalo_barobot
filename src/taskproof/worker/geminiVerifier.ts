@@ -100,8 +100,13 @@ export function _resetGeminiKeyPoolForTests(): void {
   defaultGeminiKeyPool.reset();
 }
 
+const sampleInFlight = new Map<string, Promise<Buffer>>();
+const sampleGeneration = new Map<string, number>();
+
 export function evictSampleCache(taskId: string): void {
   sampleJpegCache.delete(taskId);
+  sampleInFlight.delete(taskId);
+  sampleGeneration.set(taskId, (sampleGeneration.get(taskId) || 0) + 1);
 }
 
 /** Giữ ảnh mẫu của task còn collecting hoặc overdue. Task đóng / hủy bị xóa. */
@@ -109,9 +114,13 @@ export function sweepSampleCache(activeTaskIds: ReadonlySet<string>): void {
   for (const taskId of sampleJpegCache.keys()) {
     if (!activeTaskIds.has(taskId)) sampleJpegCache.delete(taskId);
   }
+  for (const taskId of sampleGeneration.keys()) {
+    if (!activeTaskIds.has(taskId)) sampleGeneration.delete(taskId);
+  }
 }
 
-function rememberSample(taskId: string, jpeg: Buffer): void {
+function rememberSample(taskId: string, jpeg: Buffer, generation: number): void {
+  if ((sampleGeneration.get(taskId) || 0) !== generation) return;
   sampleJpegCache.delete(taskId);
   sampleJpegCache.set(taskId, jpeg);
   while (sampleJpegCache.size > SAMPLE_CACHE_MAX) {
@@ -120,8 +129,6 @@ function rememberSample(taskId: string, jpeg: Buffer): void {
     sampleJpegCache.delete(oldest);
   }
 }
-
-const sampleInFlight = new Map<string, Promise<Buffer>>();
 
 export async function getCompressedSample(taskId: string, sampleStoredPath: string): Promise<Buffer> {
   const cached = sampleJpegCache.get(taskId);
@@ -132,6 +139,7 @@ export async function getCompressedSample(taskId: string, sampleStoredPath: stri
   }
   const existing = sampleInFlight.get(taskId);
   if (existing) return existing;
+  const generation = sampleGeneration.get(taskId) || 0;
   const load = (async () => {
     const rawBuffer = await fs.readFile(sampleStoredPath);
     const compressed = await sharp(rawBuffer, { failOn: 'none', animated: false })
@@ -139,7 +147,7 @@ export async function getCompressedSample(taskId: string, sampleStoredPath: stri
       .resize({ width: 768, withoutEnlargement: true })
       .jpeg({ quality: 75 })
       .toBuffer();
-    rememberSample(taskId, compressed);
+    rememberSample(taskId, compressed, generation);
     return compressed;
   })();
   sampleInFlight.set(taskId, load);

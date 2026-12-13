@@ -135,6 +135,36 @@ describe('task-proof worker HTTP (Step 5)', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
+  it('evict-sample requires the internal key and a task id', async () => {
+    const server = await startWorkerHttp(createWorkerApp(), 0, WORKER_BIND_HOST);
+    const addr = server.address() as AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const denied = await fetch(`${base}/internal/taskproof/evict-sample`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ task_id: 'task-1' }),
+    });
+    expect(denied.status).toBe(403);
+
+    const missing = await fetch(`${base}/internal/taskproof/evict-sample`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-internal-key': 'test-internal-key' },
+      body: '{}',
+    });
+    expect(missing.status).toBe(400);
+
+    const ok = await fetch(`${base}/internal/taskproof/evict-sample`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-internal-key': 'test-internal-key' },
+      body: JSON.stringify({ task_id: 'task-1' }),
+    });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ success: true });
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
   it('scan-history requires INTERNAL_API_KEY', async () => {
     const runtime = new WorkerRuntime({
       loginPort: { login: async () => undefined, loginQR: async () => ({ cookie: [], imei: 'x', userAgent: 'y' }) },

@@ -15,6 +15,7 @@ vi.mock('../../src/taskproof/http/workerClient', () => ({
   postMaybeStop: vi.fn().mockResolvedValue({ status: 200, json: {} }),
   postRefreshMembers: vi.fn().mockResolvedValue({ status: 200, json: { refreshed: [] } }),
   postEngineMode: vi.fn().mockResolvedValue({ status: 200, json: { mode: 'sift' } }),
+  postEvictSample: vi.fn().mockResolvedValue({ status: 200, json: { success: true } }),
 }));
 
 vi.mock('../../src/taskproof/records/report', () => ({

@@ -10,6 +10,7 @@ import { getDatabase } from '../../store';
 import { ActionType, parseActionsJson } from '../actionParser';
 import { botUidsFromDisplayNames, stripMemberId } from '../worker/memberCache';
 import { collectExcludeUids } from '../worker/reminders';
+import { readableSamplePath } from './replaceImage';
 import { getTaskproofSetting } from './settings';
 
 export type MemberProgressStatus = 'done' | 'partial' | 'missing';
@@ -50,6 +51,7 @@ export interface TaskProgressDetail {
     group_display_name: string | null;
     deadline: number;
     created_at: number;
+    has_sample: boolean;
   };
   mode: 'hybrid' | 'sift';
   required_actions: ActionType[];
@@ -103,7 +105,7 @@ export function getTaskProgressDetail(
   const task = db
     .prepare(
       `SELECT t.id, t.short_code, t.status, t.link, t.post_type, t.engine, t.required_count,
-              t.zca_group_id, t.deadline, t.created_at, t.required_actions,
+              t.zca_group_id, t.deadline, t.created_at, t.required_actions, t.sample_stored_path,
               m.display_name AS group_display_name
        FROM tasks t
        LEFT JOIN group_id_map m ON m.official_chat_id = t.official_chat_id
@@ -122,6 +124,7 @@ export function getTaskProgressDetail(
         deadline: number;
         created_at: number;
         required_actions: string | null;
+        sample_stored_path: string | null;
         group_display_name: string | null;
       }
     | undefined;
@@ -342,6 +345,7 @@ export function getTaskProgressDetail(
       group_display_name: task.group_display_name,
       deadline: task.deadline,
       created_at: task.created_at,
+      has_sample: readableSamplePath(task.id, task.sample_stored_path) !== null,
     },
     mode,
     required_actions: requiredActions,

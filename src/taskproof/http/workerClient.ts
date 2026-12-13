@@ -109,3 +109,8 @@ export async function postRefreshMembers(): Promise<{ status: number; json: Reco
   return workerFetch('POST', '/internal/taskproof/refresh-members', {}, 30_000);
 }
 
+/** Ảnh mẫu vừa ghi đè. Worker bỏ bản nén cũ để lần đối chiếu sau đọc file mới. */
+export async function postEvictSample(taskId: string): Promise<{ status: number; json: Record<string, unknown> }> {
+  return workerFetch('POST', '/internal/taskproof/evict-sample', { task_id: taskId });
+}
+

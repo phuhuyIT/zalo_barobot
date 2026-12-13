@@ -618,6 +618,50 @@
       object-fit: contain;
     }
 
+    .proof-actions {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0.375rem;
+    }
+
+    .proof-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 48px;
+      text-align: center;
+    }
+
+    .paste-zone {
+      overflow: hidden;
+      border-radius: 0.5rem;
+      caret-color: transparent;
+      font-size: 1rem;
+    }
+
+    .sample-empty {
+      width: 100%;
+      height: 10rem;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 0.75rem;
+    }
+
+    .visually-hidden {
+      position: absolute;
+      clip-path: inset(50%);
+      overflow: hidden;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      border: 0;
+      white-space: nowrap;
+    }
+
     @keyframes reveal-fade-start {
       to { --fade-start: var(--fade-size); }
     }
@@ -889,7 +933,7 @@
     .flex.items-center.justify-between > :first-child { min-width: 0; }
     .flex.items-center.justify-between > span { flex-shrink: 0; }
 
-    button:focus-visible, summary:focus-visible, a:focus-visible {
+    button:focus-visible, summary:focus-visible, a:focus-visible, .paste-zone:focus-visible, .proof-action:focus-visible {
       outline: 2px solid rgba(56, 189, 248, 0.9);
       outline-offset: 2px;
     }
@@ -2442,6 +2486,62 @@
 
                 <template x-if="taskproofProgress[t.short_code]">
                   <div class="space-y-3">
+                    <div
+                      x-show="t.status === 'collecting' || t.status === 'overdue'"
+                      class="flex flex-col gap-2 sm:flex-row sm:items-start"
+                      data-image-card
+                    >
+                      <figure class="proof-shot">
+                        <figcaption class="text-xs font-semibold text-zinc-100">Ảnh mẫu</figcaption>
+                        <div
+                          class="paste-zone"
+                          contenteditable="true"
+                          spellcheck="false"
+                          role="group"
+                          aria-label="Ảnh mẫu. Dán ảnh vào đây để đổi."
+                          @paste.stop="onImagePaste($event, { kind: 'sample', shortCode: t.short_code })"
+                          @drop.stop.prevent="onImageDrop($event, { kind: 'sample', shortCode: t.short_code })"
+                          @dragover.prevent
+                          @beforeinput="guardPasteZoneInput($event)"
+                          @keydown="guardPasteZoneKey($event)"
+                        >
+                          <template x-if="taskproofProgress[t.short_code].task.has_sample">
+                            <img
+                              :src="sampleUrl(t.short_code)"
+                              alt="Ảnh mẫu của việc"
+                              width="240"
+                              height="160"
+                              contenteditable="false"
+                              class="rounded-lg border border-white/10 bg-black"
+                            />
+                          </template>
+                          <template x-if="!taskproofProgress[t.short_code].task.has_sample">
+                            <p
+                              class="sample-empty rounded-lg border border-dashed border-white/20 text-xs text-zinc-400"
+                              contenteditable="false"
+                            >Chưa có ảnh mẫu. Dán vào đây.</p>
+                          </template>
+                        </div>
+                        <div class="proof-actions">
+                          <label class="btn proof-action" :for="'sample-file-' + t.short_code">Tải từ máy</label>
+                          <button
+                            type="button"
+                            class="btn proof-action"
+                            :disabled="imageReplaceBusy === 'sample:' + t.short_code"
+                            @click.stop="pasteReplacement({ kind: 'sample', shortCode: t.short_code }, $event)"
+                          >Dán ảnh</button>
+                        </div>
+                        <input
+                          class="visually-hidden"
+                          type="file"
+                          accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                          :id="'sample-file-' + t.short_code"
+                          :disabled="imageReplaceBusy === 'sample:' + t.short_code"
+                          @change="onTaskImageFile($event, { kind: 'sample', shortCode: t.short_code })"
+                        />
+                      </figure>
+                      <p class="text-[11px] text-zinc-400 sm:max-w-sm sm:pt-6">Tải từ máy hoặc dán vào khung. Ảnh mới dùng để đối chiếu các ảnh nộp sau. Like, bình luận và chia sẻ đã tính không đổi.</p>
+                    </div>
                     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div class="flex flex-wrap items-center gap-1.5 text-xs">
                         <span
@@ -2548,21 +2648,58 @@
                             x-show="(t.status === 'collecting' || t.status === 'overdue') && m.proofs && m.proofs.length"
                             class="flex flex-col gap-2"
                           >
-                            <p class="text-[11px] text-zinc-400">Ảnh hệ thống đã thu. Hoàn tác sẽ xóa ảnh khỏi bộ nhớ. Ảnh cũng bị xóa khi việc đóng.</p>
+                            <p class="text-[11px] text-zinc-400">Ảnh hệ thống đã thu. Tải từ máy hoặc dán vào ảnh để đổi. Hoàn tác xóa ảnh khỏi bộ nhớ. Ảnh cũng bị xóa khi việc đóng.</p>
                             <div class="proof-row" tabindex="0" role="group" aria-label="Ảnh đã thu">
                             <template x-for="proof in m.proofs" :key="proof.id">
-                              <figure class="proof-shot">
-                                <a :href="proofUrl(t.short_code, proof.id)" target="_blank" rel="noopener noreferrer">
-                                  <img
-                                    :src="proofUrl(t.short_code, proof.id)"
-                                    :alt="'Ảnh đã thu của ' + m.display_name"
-                                    width="240"
-                                    height="160"
-                                    loading="lazy"
-                                    decoding="async"
-                                    class="rounded-lg border border-white/10 bg-black"
-                                  />
-                                </a>
+                              <figure class="proof-shot" data-image-card>
+                                <div
+                                  class="paste-zone"
+                                  contenteditable="true"
+                                  spellcheck="false"
+                                  role="group"
+                                  :aria-label="'Ảnh đã thu của ' + m.display_name + '. Dán ảnh vào đây để đổi.'"
+                                  @paste.stop="onImagePaste($event, { kind: 'proof', shortCode: t.short_code, submissionId: proof.id, name: m.display_name })"
+                                  @drop.stop.prevent="onImageDrop($event, { kind: 'proof', shortCode: t.short_code, submissionId: proof.id, name: m.display_name })"
+                                  @dragover.prevent
+                                  @beforeinput="guardPasteZoneInput($event)"
+                                  @keydown="guardPasteZoneKey($event)"
+                                >
+                                  <a
+                                    contenteditable="false"
+                                    :href="proofUrl(t.short_code, proof.id)"
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    @click.stop
+                                  >
+                                    <img
+                                      :src="proofUrl(t.short_code, proof.id)"
+                                      :alt="'Ảnh đã thu của ' + m.display_name"
+                                      width="240"
+                                      height="160"
+                                      loading="lazy"
+                                      decoding="async"
+                                      contenteditable="false"
+                                      class="rounded-lg border border-white/10 bg-black"
+                                    />
+                                  </a>
+                                </div>
+                                <div class="proof-actions">
+                                  <label class="btn proof-action" :for="'proof-file-' + proof.id">Tải từ máy</label>
+                                  <button
+                                    type="button"
+                                    class="btn proof-action"
+                                    :disabled="imageReplaceBusy === 'proof:' + proof.id"
+                                    @click.stop="pasteReplacement({ kind: 'proof', shortCode: t.short_code, submissionId: proof.id, name: m.display_name }, $event)"
+                                  >Dán ảnh</button>
+                                </div>
+                                <input
+                                  class="visually-hidden"
+                                  type="file"
+                                  accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                                  :id="'proof-file-' + proof.id"
+                                  :disabled="imageReplaceBusy === 'proof:' + proof.id"
+                                  @change="onTaskImageFile($event, { kind: 'proof', shortCode: t.short_code, submissionId: proof.id, name: m.display_name })"
+                                />
                                 <div class="flex flex-col gap-1.5">
                                   <button
                                     type="button"
@@ -3254,6 +3391,9 @@
         taskproofProgressLoading: {},
         taskproofProgressError: {},
         taskproofProgressFilter: {},
+        sampleImageVersion: {},
+        proofImageVersion: {},
+        imageReplaceBusy: '',
         newGroupMap: { official_chat_id: '', zca_group_id: '', display_name: '' },
 
         overviewDate: vietnamTodayIso(),
@@ -3407,7 +3547,186 @@
         },
 
         proofUrl(shortCode, submissionId) {
-          return '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/proofs/' + encodeURIComponent(submissionId);
+          const version = (this.proofImageVersion && this.proofImageVersion[submissionId]) || 0;
+          const base = '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/proofs/' + encodeURIComponent(submissionId);
+          return version ? base + '?v=' + version : base;
+        },
+
+        sampleUrl(shortCode) {
+          const version = (this.sampleImageVersion && this.sampleImageVersion[shortCode]) || 0;
+          return '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/sample?v=' + version;
+        },
+
+        imageFileFromClipboard(data) {
+          if (!data) return null;
+          const files = data.files ? Array.from(data.files) : [];
+          for (const file of files) {
+            if (this.acceptedImageFile(file)) return file;
+          }
+          const items = data.items ? Array.from(data.items) : [];
+          for (const item of items) {
+            if (item.kind !== 'file') continue;
+            const file = item.getAsFile && item.getAsFile();
+            if (file && this.acceptedImageFile(file)) return file;
+          }
+          return null;
+        },
+
+        acceptedImageFile(file) {
+          const type = String((file && file.type) || '').toLowerCase();
+          if (!type) return true;
+          return type === 'image/jpeg' || type === 'image/jpg' || type === 'image/png' || type === 'image/webp';
+        },
+
+        async readClipboardImage() {
+          if (!navigator.clipboard || !navigator.clipboard.read) return null;
+          try {
+            const items = await navigator.clipboard.read();
+            for (const item of items) {
+              const type = (item.types || []).find((name) => this.acceptedImageFile({ type: name }));
+              if (!type) continue;
+              const blob = await item.getType(type);
+              const ext = type === 'image/png' ? 'png' : (type === 'image/webp' ? 'webp' : 'jpg');
+              return new File([blob], 'paste.' + ext, { type: type === 'image/jpg' ? 'image/jpeg' : type });
+            }
+          } catch {
+            return null;
+          }
+          return null;
+        },
+
+        async imageFileToBase64(file) {
+          if (!file) throw new Error('Chưa có ảnh.');
+          if (!this.acceptedImageFile(file)) throw new Error('Chỉ nhận JPEG, PNG hoặc WebP.');
+          const bitmap = await createImageBitmap(file);
+          try {
+            const maxSide = 1280;
+            const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+            const width = Math.max(1, Math.round(bitmap.width * scale));
+            const height = Math.max(1, Math.round(bitmap.height * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) throw new Error('Trình duyệt không vẽ được ảnh.');
+            ctx.drawImage(bitmap, 0, 0, width, height);
+            const blob = await new Promise((resolve, reject) => {
+              canvas.toBlob((out) => (out ? resolve(out) : reject(new Error('Không nén được ảnh.'))), 'image/jpeg', 0.82);
+            });
+            if (blob.size > 1400000) throw new Error('Ảnh còn quá lớn sau khi thu nhỏ.');
+            const bytes = new Uint8Array(await blob.arrayBuffer());
+            let binary = '';
+            const chunk = 8192;
+            for (let i = 0; i < bytes.length; i += chunk) {
+              binary += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)));
+            }
+            return btoa(binary);
+          } finally {
+            if (bitmap.close) bitmap.close();
+          }
+        },
+
+        guardPasteZoneInput(event) {
+          const kind = event.inputType || '';
+          if (kind === 'insertFromPaste' || kind === 'insertFromDrop') return;
+          event.preventDefault();
+        },
+
+        guardPasteZoneKey(event) {
+          const key = String(event.key || '').toLowerCase();
+          if ((event.ctrlKey || event.metaKey) && (key === 'v' || key === 'insert')) return;
+          if (key === 'tab') return;
+          event.preventDefault();
+        },
+
+        async onTaskImageFile(event, target) {
+          const input = event.target;
+          const file = input.files && input.files[0];
+          input.value = '';
+          if (!file) return;
+          await this.replaceTaskImage(target, file);
+        },
+
+        async onImagePaste(event, target) {
+          const file = this.imageFileFromClipboard(event.clipboardData);
+          event.preventDefault();
+          if (!file) {
+            this.showToast('Chỉ dán được ảnh JPEG, PNG hoặc WebP.', 'error');
+            return;
+          }
+          await this.replaceTaskImage(target, file);
+        },
+
+        async onImageDrop(event, target) {
+          const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+          if (!file || !this.acceptedImageFile(file)) {
+            this.showToast('Chỉ thả được ảnh JPEG, PNG hoặc WebP.', 'error');
+            return;
+          }
+          await this.replaceTaskImage(target, file);
+        },
+
+        async pasteReplacement(target, event) {
+          const file = await this.readClipboardImage();
+          if (file) {
+            await this.replaceTaskImage(target, file);
+            return;
+          }
+          const card = event && event.currentTarget && event.currentTarget.closest('[data-image-card]');
+          const zone = card && card.querySelector('.paste-zone');
+          if (zone && zone.focus) zone.focus();
+          this.showToast('Bấm vào khung ảnh rồi dán (Ctrl+V hoặc giữ để dán).');
+        },
+
+        async replaceTaskImage(target, file) {
+          if (!target || this.imageReplaceBusy) return;
+          const shortCode = target.shortCode;
+          const isSample = target.kind === 'sample';
+          let encoded = '';
+          try {
+            encoded = await this.imageFileToBase64(file);
+          } catch (e) {
+            this.showToast(e.message || 'Không đọc được ảnh', 'error');
+            return;
+          }
+          const label = isSample ? ('ảnh mẫu của ' + shortCode) : ('ảnh đã thu của ' + (target.name || 'thành viên'));
+          const note = isSample
+            ? ' Các ảnh nộp sau sẽ đối chiếu với ảnh mới. Like, bình luận và chia sẻ đã tính không đổi.'
+            : ' Like, bình luận và chia sẻ của ảnh này giữ nguyên.';
+          if (!confirm('Đổi ' + label + '?' + note)) return;
+          const busyKey = isSample ? ('sample:' + shortCode) : ('proof:' + target.submissionId);
+          this.imageReplaceBusy = busyKey;
+          try {
+            const url = isSample
+              ? '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/sample'
+              : '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/proofs/' + encodeURIComponent(target.submissionId) + '/image';
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ image: encoded }),
+            });
+            const data = await this.readApiJson(res);
+            if (!data.success) {
+              this.showToast(data.error || 'Không đổi được ảnh', 'error');
+              return;
+            }
+            const stamp = Date.now();
+            if (isSample) {
+              this.sampleImageVersion = { ...this.sampleImageVersion, [shortCode]: stamp };
+            } else {
+              this.proofImageVersion = { ...this.proofImageVersion, [target.submissionId]: stamp };
+            }
+            this.taskproofProgress = { ...this.taskproofProgress, [shortCode]: data };
+            let toast = isSample ? 'Đã đổi ảnh mẫu.' : 'Đã đổi ảnh đã thu.';
+            if (isSample && data.cache_cleared === false) {
+              toast += ' Tài khoản phụ chưa xóa ảnh mẫu cũ trong bộ nhớ. Hãy đánh thức nếu đối chiếu vẫn sai.';
+            }
+            this.showToast(toast);
+          } catch (e) {
+            this.showToast(e.message, 'error');
+          } finally {
+            this.imageReplaceBusy = '';
+          }
         },
 
         proofCredits(proof, action) {

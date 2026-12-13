@@ -11,6 +11,7 @@ import express, { Express } from 'express';
 import { getWorkerPort, WORKER_BIND_HOST } from '../env';
 import { rejectIfInvalidInternalKey } from '../http/internalAuth';
 import { historyFetchCount, QUET_DEFAULT_COUNT, QUET_MAX_COUNT, QUET_MIN_COUNT } from '../quet';
+import { evictSampleCache } from './geminiVerifier';
 import { getWorkerRuntime, WorkerRuntime } from './runtime';
 
 export interface WorkerAppDeps {
@@ -118,6 +119,17 @@ export function createWorkerApp(deps: WorkerAppDeps = {}): Express {
       typeof req.body?.zca_group_id === 'string' ? req.body.zca_group_id : undefined;
     const result = runtimeOf().linkGroup(officialChatId, zcaGroupId);
     res.status(result.httpStatus).json(result.body);
+  });
+
+  app.post('/internal/taskproof/evict-sample', (req, res) => {
+    if (rejectIfInvalidInternalKey(req, res)) return;
+    const taskId = typeof req.body?.task_id === 'string' ? req.body.task_id.trim() : '';
+    if (!taskId) {
+      res.status(400).json({ success: false, error: 'task_id is required' });
+      return;
+    }
+    evictSampleCache(taskId);
+    res.json({ success: true });
   });
 
   app.post('/internal/taskproof/engine-mode', async (req, res) => {
