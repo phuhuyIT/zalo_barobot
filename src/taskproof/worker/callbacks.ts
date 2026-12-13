@@ -61,6 +61,14 @@ export async function postReportNow(
   return postToOfficialBot('/internal/taskproof/report-now', { task_id: taskId }, 180_000);
 }
 
+/** Việc chấm đã dừng — official bot gửi một tin cho admin. */
+export async function postGeminiJobAlert(body: {
+  kind: 'gemini' | 'download';
+  sentence: string;
+}): Promise<{ status: number; json: Record<string, unknown> }> {
+  return postToOfficialBot('/internal/taskproof/gemini-job-alert', body);
+}
+
 /** /quet xong — official bot gửi kết quả vào nhóm. */
 export async function postScanResult(body: {
   reply_chat_id: string;

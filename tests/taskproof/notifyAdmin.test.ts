@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
   formatWorkerDownMessage,
+  notifyAdminJobFailure,
   notifyAdminWorkerDown,
 } from '../../src/taskproof/http/notifyAdmin';
 
@@ -46,5 +47,20 @@ describe('notifyAdminWorkerDown (Step 1)', () => {
     );
     expect(result.sent).toBe(false);
     expect(result.reason).toBe('network down');
+  });
+});
+
+describe('notifyAdminJobFailure', () => {
+  it('sends Google\'s sentence to the admin chat and hides the raw key', async () => {
+    const sendMessage = vi.fn().mockResolvedValue({ messageId: 'm1' });
+    const raw = 'AIzaSySECRETKEY1234567890';
+    const result = await notifyAdminJobFailure(
+      { kind: 'gemini', sentence: `Key ${raw} bị từ chối (HTTP 403): API key not valid.` },
+      { sendMessage, getAdminChatId: () => 'admin_chat_1' }
+    );
+    expect(result.sent).toBe(true);
+    expect(sendMessage.mock.calls[0][0]).toBe('admin_chat_1');
+    expect(sendMessage.mock.calls[0][1]).toContain('API key not valid.');
+    expect(sendMessage.mock.calls[0][1]).not.toContain(raw);
   });
 });

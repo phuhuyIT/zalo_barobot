@@ -985,7 +985,7 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
     });
 
     expect(await first.job).toMatchObject({ outcome: 'recorded', closed: false });
-    expect(await second.job).toEqual({ outcome: 'discarded', reason: 'fetch_failed' });
+    expect(await second.job).toMatchObject({ outcome: 'discarded', reason: 'fetch_failed' });
     expect(scheduled).toHaveLength(1);
     expect(scheduled[0].ms).toBe(3_000);
 

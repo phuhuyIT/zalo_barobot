@@ -16,6 +16,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
+import { DOWNLOAD_FAILURE_NOTICE, JobFailureNotice, noteJobRecovered } from '../geminiAlertText';
 import { getProofDir } from '../env';
 import { closeTaskIfQuotaReached } from '../records/lifecycle';
 import { getTaskproofExcludeUids } from '../records/settings';
@@ -78,7 +79,11 @@ export interface ProofIngestOptions {
 
 export type ProofIngestResult =
   | { outcome: 'skipped'; reason: string }
-  | { outcome: 'discarded'; reason: string }
+  | {
+      outcome: 'discarded';
+      reason: string;
+      failure?: JobFailureNotice;
+    }
   | {
       outcome: 'recorded';
       taskId: string;
@@ -331,8 +336,9 @@ export async function ingestProofImage(
       `[TaskProofWorker] Tải minh chứng thất bại msg=${msgId} group=${zcaGroupId}`
     );
     deps.onRetryableError?.({ reason: 'fetch_failed' });
-    return { outcome: 'discarded', reason: 'fetch_failed' };
+    return { outcome: 'discarded', reason: 'fetch_failed', failure: DOWNLOAD_FAILURE_NOTICE };
   }
+  noteJobRecovered('download');
 
   const candidates: ImageMatchCandidate[] = listOpenCandidates(db, zcaGroupId, opts.onlyTaskId)
     .filter((row) => fs.existsSync(row.reference_path))

@@ -8,6 +8,8 @@
 
 import { getRecipientChatId } from '../../config';
 import { getSharedZaloClient } from '../../core/zaloClient';
+import { formatJobFailureMessage, JobFailureNotice } from '../geminiAlertText';
+import { getTaskproofSetting } from '../records/settings';
 
 export interface WorkerDownInfo {
   code: number | null;
@@ -50,6 +52,33 @@ export async function notifyAdminWorkerDown(
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[TaskProof] worker-down: gửi Zalo thất bại:', msg);
+    return { sent: false, reason: msg };
+  }
+}
+
+export async function notifyAdminJobFailure(
+  notice: JobFailureNotice,
+  deps: NotifyAdminDeps = {}
+): Promise<{ sent: boolean; reason?: string }> {
+  const getAdminChatId =
+    deps.getAdminChatId ??
+    (() => getTaskproofSetting('admin_official_chat_id') || getRecipientChatId('admin') || '');
+  const adminChatId = getAdminChatId();
+  if (!adminChatId) {
+    console.warn('[TaskProof] gemini-job-alert: chưa có admin chat id, chỉ ghi log.');
+    return { sent: false, reason: 'missing_admin_chat_id' };
+  }
+
+  const send =
+    deps.sendMessage ??
+    ((chatId: string, text: string) => getSharedZaloClient().sendMessage(chatId, text));
+  const text = formatJobFailureMessage(notice);
+  try {
+    await send(adminChatId, text);
+    return { sent: true };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[TaskProof] gemini-job-alert: gửi Zalo thất bại:', msg);
     return { sent: false, reason: msg };
   }
 }

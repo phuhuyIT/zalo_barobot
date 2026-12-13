@@ -189,11 +189,40 @@ describe('Gemini API key rotation', () => {
     }
     expect(caught).toBeInstanceOf(GeminiQuotaExhaustedError);
     expect(isTransientGeminiError(caught)).toBe(true);
+    expect((caught as GeminiQuotaExhaustedError).alertSentence).toContain('hết hạn mức');
+    expect((caught as GeminiQuotaExhaustedError).alertSentence).not.toContain('AIzaFirst1111');
 
     // Now simulate all keys rejected with 401
     _resetGeminiKeyPoolForTests();
     vi.stubGlobal('fetch', vi.fn(async () => new Response('unauthorized', { status: 401 })));
     await expect(analyzeSamplePost(Buffer.from('fake-jpeg'))).rejects.toBeInstanceOf(GeminiConfigError);
+  });
+
+  it('keeps Google\'s 401 sentence and drops the raw key', async () => {
+    process.env.GEMINI_API_KEY = 'AIzaSySECRETKEY1234567890';
+    delete process.env.GEMINI_API_KEYS;
+    _resetGeminiKeyPoolForTests();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              error: { message: 'API key not valid. Please pass a valid API key.' },
+            }),
+            { status: 403 }
+          )
+      )
+    );
+    await expect(analyzeSamplePost(Buffer.from('fake-jpeg'))).rejects.toMatchObject({
+      alertSentence: expect.stringContaining('API key not valid. Please pass a valid API key.'),
+    });
+    try {
+      await analyzeSamplePost(Buffer.from('fake-jpeg'));
+    } catch (err) {
+      expect(err).toBeInstanceOf(GeminiConfigError);
+      expect((err as GeminiConfigError).alertSentence).not.toContain('AIzaSySECRETKEY1234567890');
+    }
   });
 
   it('omits thinkingConfig on Gemini requests and refines left_icon on required original_post likes', async () => {

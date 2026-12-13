@@ -32,7 +32,9 @@ import {
 import { peekWorkerDatabase } from '../records/store';
 import { looksLikeTaskproofCommand } from '../commands/parser';
 import { historyFetchCount, QUET_DEFAULT_COUNT, ScanHistorySummary } from '../quet';
+import { decideLiveJobAlert, MAX_LIVE_RETRIES, MAX_LIVE_RETRY_DELAY_MS } from '../geminiAlertText';
 import { deliverQr, postLoginResult, postLinkResult, postReportNow, postScanResult } from './callbacks';
+import { dispatchJobFailureAlert } from './jobAlert';
 import { conflictForPair, isMappedZcaGroup, shouldScoreZcaGroup, upsertGroupMap } from './groupMap';
 import {
   botUidsFromDisplayNames,
@@ -793,17 +795,9 @@ export class WorkerRuntime {
     nextAttempt: number,
     info: { reason: 'fetch_failed' | 'image_match_failed'; retryAfterMs?: number }
   ): void {
-    const MAX_LIVE_RETRIES = 2;
-    const MAX_LIVE_RETRY_DELAY_MS = 120_000;
     const msgId = (msg.msgId || '').trim();
     const threadId = (msg.threadId || '').trim();
     if (!threadId || !msgId) return;
-    if (info.retryAfterMs !== undefined && info.retryAfterMs > MAX_LIVE_RETRY_DELAY_MS) {
-      console.warn(
-        `[TaskProofWorker] Bỏ retry tự động msg=${msgId} (chờ quá lâu: ${Math.ceil(info.retryAfterMs / 1000)}s)`
-      );
-      return;
-    }
     const delayMs =
       info.retryAfterMs !== undefined
         ? Math.max(2_000, Math.min(MAX_LIVE_RETRY_DELAY_MS, info.retryAfterMs + 500))
@@ -836,14 +830,15 @@ export class WorkerRuntime {
     msg: ZcaInboundMessage,
     retryAttempt = 0
   ): Promise<ProofIngestResult> {
-    const MAX_LIVE_RETRIES = 2;
     const db = this.db();
     if (!db) return { outcome: 'skipped', reason: 'no_db' };
     try {
-      let retryInfo: {
-        reason: 'fetch_failed' | 'image_match_failed';
-        retryAfterMs?: number;
-      } | null = null;
+      const retryState: {
+        info: {
+          reason: 'fetch_failed' | 'image_match_failed';
+          retryAfterMs?: number;
+        } | null;
+      } = { info: null };
       const result = await ingestProofImage(
         db,
         {
@@ -857,7 +852,7 @@ export class WorkerRuntime {
         {
           ...this.proofIngestDeps(db),
           onRetryableError: (info) => {
-            retryInfo = info;
+            retryState.info = info;
           },
         }
       );
@@ -871,15 +866,27 @@ export class WorkerRuntime {
           `[TaskProofWorker] Ingest ${result.outcome}${reason ? ` ${reason}` : ''} uid=${msg.uidFrom || ''} msg=${msg.msgId || ''}${retryAttempt > 0 ? ` attempt=${retryAttempt + 1}` : ''}`
         );
       }
-      if (
-        result.outcome === 'discarded' &&
-        retryInfo &&
-        retryAttempt < MAX_LIVE_RETRIES &&
+      const failure = result.outcome === 'discarded' ? result.failure : undefined;
+      const canSchedule =
         !this.shuttingDown &&
-        shouldScoreZcaGroup(db, msg.threadId)
-      ) {
+        Boolean((msg.threadId || '').trim() && (msg.msgId || '').trim()) &&
+        shouldScoreZcaGroup(db, msg.threadId);
+      const retryInfo = retryState.info;
+      const decision = decideLiveJobAlert({
+        failure,
+        retryInfo,
+        retryAttempt,
+        canSchedule,
+      });
+      const retryAfterMs = retryInfo?.retryAfterMs;
+      if (decision.scheduleRetry && retryInfo) {
         this.scheduleLiveRetry(msg, retryAttempt + 1, retryInfo);
+      } else if (retryAfterMs !== undefined && retryAfterMs > MAX_LIVE_RETRY_DELAY_MS) {
+        console.warn(
+          `[TaskProofWorker] Bỏ retry tự động msg=${msg.msgId || ''} (chờ quá lâu: ${Math.ceil(retryAfterMs / 1000)}s)`
+        );
       }
+      if (decision.alert) await dispatchJobFailureAlert(decision.alert);
       if (result.outcome === 'recorded' && result.closed) {
         this.maybeStopListening();
       }

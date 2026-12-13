@@ -13,6 +13,7 @@ import {
   historyFetchCount,
   ScanHistorySummary,
 } from '../quet';
+import { dispatchJobFailureAlert } from './jobAlert';
 import { ingestProofImage, ProofImage, ProofIngestDeps, ProofIngestResult } from './proofIngest';
 import { ZcaInboundMessage } from './zcaAdapter';
 
@@ -142,6 +143,7 @@ export async function scanGroupHistoryForTask(
       console.log(
         `[TaskProofWorker] /quet loại bỏ ảnh msg=${image.msgId} từ uid=${image.uidFrom}: lý do ${result.reason}`
       );
+      if (result.failure) await dispatchJobFailureAlert(result.failure);
     }
   }
 

@@ -15,7 +15,7 @@ import { Router, Request, Response } from 'express';
 import { getSharedZaloClient } from '../../core/zaloClient';
 import { getDatabase } from '../../store';
 import { rejectIfInvalidInternalKey, rejectIfInvalidSignedFileUrl } from './internalAuth';
-import { notifyAdminWorkerDown } from './notifyAdmin';
+import { notifyAdminJobFailure, notifyAdminWorkerDown } from './notifyAdmin';
 import { getProofDir, getQrTmpDir } from '../env';
 import {
   completePickByIndex,
@@ -156,6 +156,18 @@ export function createTaskproofInternalRouter(deps: TaskproofInternalDeps = {}):
     const code = typeof req.body?.code === 'number' ? req.body.code : null;
     const signal = typeof req.body?.signal === 'string' ? req.body.signal : null;
     const result = await notifyAdminWorkerDown({ code, signal });
+    res.json({ success: true, ...result });
+  });
+
+  router.post('/internal/taskproof/gemini-job-alert', async (req: Request, res: Response) => {
+    if (rejectIfInvalidInternalKey(req, res)) return;
+    const kind = req.body?.kind === 'download' ? 'download' : req.body?.kind === 'gemini' ? 'gemini' : '';
+    const sentence = typeof req.body?.sentence === 'string' ? req.body.sentence.trim() : '';
+    if (!kind || !sentence) {
+      res.status(400).json({ success: false, error: 'kind and sentence are required' });
+      return;
+    }
+    const result = await notifyAdminJobFailure({ kind, sentence }, { sendMessage, getAdminChatId });
     res.json({ success: true, ...result });
   });
 

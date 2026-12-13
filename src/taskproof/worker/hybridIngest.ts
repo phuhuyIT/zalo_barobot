@@ -9,6 +9,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import Database from 'better-sqlite3';
 import { ActionType, formatMissingProofReply, parseActionsJson } from '../actionParser';
+import { DOWNLOAD_FAILURE_NOTICE, noteJobRecovered } from '../geminiAlertText';
 import { getProofDir } from '../env';
 import { closeTaskIfQuotaReached } from '../records/lifecycle';
 import { getTaskproofExcludeUids, getTaskproofSetting } from '../records/settings';
@@ -20,6 +21,7 @@ import {
   evictSampleCache,
   GeminiConfigError,
   GeminiQuotaExhaustedError,
+  geminiFailureNotice,
   getCompressedSample,
   isPageNameMatch,
   isPermanentGeminiError,
@@ -29,6 +31,7 @@ import {
 } from './geminiVerifier';
 import { proofJpegPath } from '../records/proofPath';
 import { observeMember, stripMemberId } from './memberCache';
+import { dispatchJobFailureAlert } from './jobAlert';
 import { loadSession } from './session';
 import {
   alreadyProcessedMessage,
@@ -299,8 +302,9 @@ export async function ingestHybridProof(
   });
   if (!downloaded) {
     deps.onRetryableError?.({ reason: 'fetch_failed' });
-    return { outcome: 'discarded', reason: 'fetch_failed' };
+    return { outcome: 'discarded', reason: 'fetch_failed', failure: DOWNLOAD_FAILURE_NOTICE };
   }
+  noteJobRecovered('download');
 
   // Tính dHash trước khi nén JPEG 768px để ảnh trùng bỏ qua bước encode.
   let hashHex: string;
@@ -366,8 +370,14 @@ export async function ingestHybridProof(
       if (!permanent && !configErr) {
         deps.onRetryableError?.({ reason: 'image_match_failed', retryAfterMs });
       }
-      return { outcome: 'discarded', reason: 'image_match_failed' };
+      const failure = geminiFailureNotice(err);
+      return {
+        outcome: 'discarded',
+        reason: 'image_match_failed',
+        ...(failure ? { failure } : {}),
+      };
     }
+    noteJobRecovered('gemini');
     scored = true;
     if (!analysis.is_facebook_ui) {
       claimProcessedMessage(db, zcaGroupId, msgId, now());
@@ -610,8 +620,15 @@ export async function ingestAdminProof(
   } catch (err: unknown) {
     const label = err instanceof Error ? err.message : 'gemini error';
     console.error('[TaskProofWorker] Gemini lỗi (admin):', label);
-    return { outcome: 'discarded', reason: 'image_match_failed' };
+    const failure = geminiFailureNotice(err);
+    if (failure) await dispatchJobFailureAlert(failure);
+    return {
+      outcome: 'discarded',
+      reason: 'image_match_failed',
+      ...(failure ? { failure } : {}),
+    };
   }
+  noteJobRecovered('gemini');
 
   if (!analysis.is_facebook_ui) {
     return { outcome: 'discarded', reason: 'not_facebook' };

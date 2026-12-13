@@ -8,10 +8,11 @@ import { AddressInfo } from 'net';
 
 vi.mock('../../src/taskproof/http/notifyAdmin', () => ({
   notifyAdminWorkerDown: vi.fn().mockResolvedValue({ sent: true }),
+  notifyAdminJobFailure: vi.fn().mockResolvedValue({ sent: true }),
 }));
 
 import { createTaskproofInternalRouter, taskproofInternalRouter } from '../../src/taskproof/http/internal';
-import { notifyAdminWorkerDown } from '../../src/taskproof/http/notifyAdmin';
+import { notifyAdminJobFailure, notifyAdminWorkerDown } from '../../src/taskproof/http/notifyAdmin';
 import { signedQueryString } from '../../src/taskproof/http/internalAuth';
 
 const PNG = Buffer.from(
@@ -69,6 +70,32 @@ describe('official-bot task-proof internal routes (Step 1)', () => {
     const body = await res.json();
     expect(body.success).toBe(true);
     expect(notifyAdminWorkerDown).toHaveBeenCalledWith({ code: 1, signal: 'SIGKILL' });
+  });
+
+  it('rejects a gemini job alert without the internal key', async () => {
+    const res = await fetch(`${baseUrl}/internal/taskproof/gemini-job-alert`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ kind: 'gemini', sentence: 'API key not valid.' }),
+    });
+    expect(res.status).toBe(403);
+    expect(notifyAdminJobFailure).not.toHaveBeenCalled();
+  });
+
+  it('sends a final gemini job alert to the admin', async () => {
+    const res = await fetch(`${baseUrl}/internal/taskproof/gemini-job-alert`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-internal-key': 'test-internal-key',
+      },
+      body: JSON.stringify({ kind: 'gemini', sentence: 'API key not valid.' }),
+    });
+    expect(res.status).toBe(200);
+    expect(notifyAdminJobFailure).toHaveBeenCalledWith(
+      { kind: 'gemini', sentence: 'API key not valid.' },
+      expect.objectContaining({ sendMessage: expect.any(Function), getAdminChatId: expect.any(Function) })
+    );
   });
 });
 
