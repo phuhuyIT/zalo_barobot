@@ -11,6 +11,7 @@ import express, { Express } from 'express';
 import { getWorkerPort, WORKER_BIND_HOST } from '../env';
 import { rejectIfInvalidInternalKey } from '../http/internalAuth';
 import { historyFetchCount, QUET_DEFAULT_COUNT, QUET_MAX_COUNT, QUET_MIN_COUNT } from '../quet';
+import { decodeImagePayload } from '../records/replaceImage';
 import { evictSampleCache } from './geminiVerifier';
 import { getWorkerRuntime, WorkerRuntime } from './runtime';
 
@@ -20,7 +21,8 @@ export interface WorkerAppDeps {
 
 export function createWorkerApp(deps: WorkerAppDeps = {}): Express {
   const app = express();
-  app.use(express.json());
+  // Ảnh admin là JPEG đã thu nhỏ, base64 nằm trong JSON. Loopback only.
+  app.use(express.json({ limit: '2mb' }));
   const runtimeOf = (): WorkerRuntime => deps.runtime ?? getWorkerRuntime();
 
   app.get('/health', (_req, res) => {
@@ -121,6 +123,39 @@ export function createWorkerApp(deps: WorkerAppDeps = {}): Express {
     res.status(result.httpStatus).json(result.body);
   });
 
+  app.post('/internal/taskproof/admin-proof', async (req, res) => {
+    if (rejectIfInvalidInternalKey(req, res)) return;
+    const taskId = typeof req.body?.task_id === 'string' ? req.body.task_id.trim() : '';
+    const uidFrom = typeof req.body?.uid_from === 'string' ? req.body.uid_from.trim() : '';
+    const displayName =
+      typeof req.body?.display_name === 'string' ? req.body.display_name.trim() : '';
+    if (!taskId || !uidFrom) {
+      res.status(400).json({ success: false, outcome: 'skipped', reason: 'missing_ids' });
+      return;
+    }
+    const decoded = decodeImagePayload(req.body?.image);
+    if (!decoded.ok) {
+      res.status(400).json({ success: false, outcome: 'discarded', reason: 'malformed_image' });
+      return;
+    }
+    try {
+      const result = await runtimeOf().submitAdminProof({
+        taskId,
+        uidFrom,
+        displayName,
+        image: decoded.image,
+      });
+      const reason = 'reason' in result ? result.reason : '';
+      res.status(adminProofHttpStatus(result.outcome, reason)).json({
+        success: result.outcome === 'recorded',
+        ...result,
+      });
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      res.status(503).json({ success: false, outcome: 'discarded', reason: 'image_match_failed', error: message });
+    }
+  });
+
   app.post('/internal/taskproof/evict-sample', (req, res) => {
     if (rejectIfInvalidInternalKey(req, res)) return;
     const taskId = typeof req.body?.task_id === 'string' ? req.body.task_id.trim() : '';
@@ -144,6 +179,13 @@ export function createWorkerApp(deps: WorkerAppDeps = {}): Express {
   });
 
   return app;
+}
+
+function adminProofHttpStatus(outcome: string, reason: string): number {
+  if (outcome === 'recorded') return 200;
+  if (reason === 'no_db' || reason === 'image_match_failed') return 503;
+  if (reason === 'missing_ids' || reason === 'malformed_image') return 400;
+  return 409;
 }
 
 /** Railway publishes only PORT. The worker must not listen on a public or private-network address. */

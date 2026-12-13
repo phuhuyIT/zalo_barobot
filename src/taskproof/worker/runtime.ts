@@ -55,7 +55,7 @@ import {
   ProofIngestDeps,
   ProofIngestResult,
 } from './proofIngest';
-import { clearAllHybridTimers, releaseIdleHybridState } from './hybridIngest';
+import { clearAllHybridTimers, ingestAdminProof, releaseIdleHybridState } from './hybridIngest';
 import { ScoreImagePair, setSiftArmed, stopImageMatcher, warmImageMatcher } from './imageMatch';
 import { scanGroupHistoryForTask } from './scanHistory';
 import { loadSession, saveSession, ZcaCredentials } from './session';
@@ -699,6 +699,24 @@ export class WorkerRuntime {
       if (entry.userKey === key) return true;
     }
     return false;
+  }
+
+  /** Ảnh admin tải trên dashboard. Cùng hàng đợi theo người với ảnh nhóm. */
+  submitAdminProof(input: {
+    taskId: string;
+    uidFrom: string;
+    displayName?: string;
+    image: Buffer;
+  }): Promise<ProofIngestResult> {
+    const db = this.db();
+    if (!db) return Promise.resolve({ outcome: 'skipped', reason: 'no_db' });
+    const row = db
+      .prepare(`SELECT zca_group_id FROM tasks WHERE id = ?`)
+      .get(input.taskId) as { zca_group_id: string | null } | undefined;
+    return this.enqueueIngest(
+      () => ingestAdminProof(db, input, this.proofIngestDeps(db)),
+      this.memberUserKey(row?.zca_group_id || '', input.uidFrom)
+    );
   }
 
   private enqueueIngest(

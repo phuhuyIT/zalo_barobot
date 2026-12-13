@@ -30,6 +30,13 @@
   </script>
   <!-- Alpine.js CDN -->
   <script defer src="https://cdn.jsdelivr.net/npm/alpinejs@3.13.5/dist/cdn.min.js"></script>
+  <script>
+    if (!Object.hasOwn(HTMLElement.prototype, 'popover')) {
+      const popoverPolyfill = document.createElement('script');
+      popoverPolyfill.src = 'https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js';
+      document.head.appendChild(popoverPolyfill);
+    }
+  </script>
 
   <style>
     [x-cloak] { display: none !important; }
@@ -699,6 +706,120 @@
       white-space: nowrap;
     }
 
+    .add-proof {
+      position: relative;
+    }
+
+    .add-proof-trigger {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 48px;
+      min-height: 48px;
+      padding: 0 0.75rem;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 0.5rem;
+      background: rgba(255, 255, 255, 0.05);
+      color: #e4e4e7;
+      font-size: 0.75rem;
+      font-weight: 600;
+      line-height: 1.2;
+      cursor: pointer;
+    }
+
+    .add-proof-trigger[aria-expanded="true"] {
+      background: rgba(255, 255, 255, 0.15);
+      color: #fff;
+    }
+
+    .add-proof-trigger:disabled {
+      opacity: 0.55;
+      cursor: default;
+    }
+
+    .add-proof-menu {
+      margin: 0;
+      padding: 0.25rem;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-radius: 0.75rem;
+      background: #18181b;
+      color: #fafafa;
+      min-width: 12rem;
+    }
+
+    .add-proof-menu [focusgroup] {
+      display: flex;
+      flex-direction: column;
+      gap: 0.25rem;
+    }
+
+    .add-proof-menu button {
+      display: flex;
+      align-items: center;
+      width: 100%;
+      min-height: 48px;
+      padding: 0 0.75rem;
+      border: 0;
+      border-radius: 0.5rem;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      font-size: 0.875rem;
+      font-weight: 600;
+      text-align: start;
+      cursor: pointer;
+    }
+
+    .add-proof-menu button:hover {
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    .add-proof-menu button:focus-visible {
+      outline: 2px solid rgba(56, 189, 248, 0.9);
+      outline-offset: -2px;
+      background: rgba(255, 255, 255, 0.08);
+    }
+
+    @supports (position-area: block-end) {
+      .add-proof-menu {
+        position-area: block-end span-inline-end;
+        position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+        inset: auto;
+        margin: 0;
+      }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      @supports selector(:popover-open) {
+        .add-proof-menu {
+          opacity: 0;
+          translate: 0 -0.25rem;
+          transition: opacity, translate, display, overlay;
+          transition-duration: 0.15s;
+          transition-behavior: allow-discrete;
+        }
+
+        .add-proof-menu:popover-open {
+          opacity: 1;
+          translate: 0 0;
+          transition-duration: 0.1s;
+        }
+
+        .add-proof-menu:popover-open {
+          @starting-style {
+            opacity: 0;
+            translate: 0 -0.25rem;
+          }
+        }
+      }
+    }
+
+    @supports not selector(:popover-open) {
+      .add-proof-menu:not(.\:popover-open) {
+        display: none;
+      }
+    }
+
     @keyframes reveal-fade-start {
       to { --fade-start: var(--fade-size); }
     }
@@ -970,7 +1091,7 @@
     .flex.items-center.justify-between > :first-child { min-width: 0; }
     .flex.items-center.justify-between > span { flex-shrink: 0; }
 
-    button:focus-visible, summary:focus-visible, a:focus-visible, .paste-zone:focus-visible, .proof-action:focus-visible {
+    button:focus-visible, summary:focus-visible, a:focus-visible, .paste-zone:focus-visible, .proof-action:focus-visible, .add-proof-trigger:focus-visible {
       outline: 2px solid rgba(56, 189, 248, 0.9);
       outline-offset: 2px;
     }
@@ -2656,6 +2777,44 @@
                               :class="m.status === 'done' ? 'bg-emerald-400/15 text-emerald-300' : (m.status === 'partial' ? 'bg-amber-400/15 text-amber-300' : 'bg-rose-400/15 text-rose-300')"
                               x-text="m.status === 'done' ? 'Đã xong' : (m.status === 'partial' ? ('Thiếu ' + m.missing_actions.map((a) => actionShortLabel(a)).join(', ')) : 'Chưa làm')"
                             ></span>
+                            <span
+                              class="add-proof shrink-0"
+                              x-show="(t.status === 'collecting' || t.status === 'overdue') && taskproofProgress[t.short_code].mode === 'hybrid' && m.status !== 'done'"
+                            >
+                              <button
+                                type="button"
+                                class="add-proof-trigger"
+                                :id="addProofIds(t.short_code, m.user_id).trigger"
+                                :commandfor="addProofIds(t.short_code, m.user_id).menu"
+                                command="toggle-popover"
+                                aria-haspopup="menu"
+                                aria-expanded="false"
+                                :disabled="adminProofBusy === t.short_code + ':' + m.user_id"
+                              >
+                                <span x-text="adminProofBusy === t.short_code + ':' + m.user_id ? 'Đang chấm…' : 'Thêm ảnh'"></span>
+                              </button>
+                              <div
+                                class="add-proof-menu"
+                                popover="auto"
+                                :id="addProofIds(t.short_code, m.user_id).menu"
+                                @paste.stop="onAdminProofPaste($event, t.short_code, m)"
+                              >
+                                <div focusgroup="menu nomemory" :aria-labelledby="addProofIds(t.short_code, m.user_id).trigger">
+                                  <button type="button" @click="pickAdminProof(t.short_code, m)">Tải từ máy</button>
+                                  <button type="button" @click="pasteAdminProof(t.short_code, m)">Dán ảnh</button>
+                                </div>
+                              </div>
+                              <input
+                                class="visually-hidden"
+                                type="file"
+                                multiple
+                                tabindex="-1"
+                                accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                                :id="addProofIds(t.short_code, m.user_id).file"
+                                :disabled="adminProofBusy === t.short_code + ':' + m.user_id"
+                                @change="onAdminProofFiles($event, t.short_code, m)"
+                              />
+                            </span>
                           </div>
 
                           <div class="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -3410,6 +3569,7 @@
         sampleImageVersion: {},
         proofImageVersion: {},
         imageReplaceBusy: '',
+        adminProofBusy: '',
         newGroupMap: { official_chat_id: '', zca_group_id: '', display_name: '' },
 
         overviewDate: vietnamTodayIso(),
@@ -3743,6 +3903,95 @@
           } finally {
             this.imageReplaceBusy = '';
           }
+        },
+
+        addProofIds(shortCode, userId) {
+          const slug = String(shortCode + '-' + userId).replace(/[^A-Za-z0-9_-]/g, '');
+          return {
+            trigger: 'add-proof-trigger-' + slug,
+            menu: 'add-proof-menu-' + slug,
+            file: 'add-proof-file-' + slug,
+          };
+        },
+
+        pickAdminProof(shortCode, member) {
+          const input = document.getElementById(this.addProofIds(shortCode, member.user_id).file);
+          if (input && !input.disabled) input.click();
+        },
+
+        async onAdminProofFiles(event, shortCode, member) {
+          const input = event.target;
+          const files = input.files ? Array.from(input.files) : [];
+          input.value = '';
+          const menu = document.getElementById(this.addProofIds(shortCode, member.user_id).menu);
+          if (menu && menu.hidePopover) menu.hidePopover();
+          await this.addAdminProofs(shortCode, member, files);
+        },
+
+        async pasteAdminProof(shortCode, member) {
+          const file = await this.readClipboardImage();
+          const menu = document.getElementById(this.addProofIds(shortCode, member.user_id).menu);
+          if (menu && menu.hidePopover) menu.hidePopover();
+          if (!file) {
+            this.showToast('Chưa có ảnh trong bộ nhớ. Hãy sao chép một ảnh rồi chọn Dán ảnh.', 'error');
+            return;
+          }
+          await this.addAdminProofs(shortCode, member, [file]);
+        },
+
+        async onAdminProofPaste(event, shortCode, member) {
+          const file = this.imageFileFromClipboard(event.clipboardData);
+          event.preventDefault();
+          const menu = event.currentTarget;
+          if (menu && menu.hidePopover) menu.hidePopover();
+          if (!file) {
+            this.showToast('Chỉ dán được ảnh JPEG, PNG hoặc WebP.', 'error');
+            return;
+          }
+          await this.addAdminProofs(shortCode, member, [file]);
+        },
+
+        async addAdminProofs(shortCode, member, files) {
+          const list = (files || []).filter(Boolean);
+          if (!list.length || !member || this.adminProofBusy) return;
+          const busyKey = shortCode + ':' + member.user_id;
+          this.adminProofBusy = busyKey;
+          let kept = 0;
+          let lastError = '';
+          try {
+            for (const file of list) {
+              let encoded = '';
+              try {
+                encoded = await this.imageFileToBase64(file);
+              } catch (e) {
+                lastError = e.message || 'Không đọc được ảnh';
+                continue;
+              }
+              const res = await fetch(
+                '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/members/' + encodeURIComponent(member.user_id) + '/proofs',
+                {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ image: encoded, display_name: member.display_name || '' }),
+                }
+              );
+              const data = await this.readApiJson(res);
+              if (!data.success) {
+                lastError = data.error || 'Không thêm được ảnh';
+                continue;
+              }
+              kept += 1;
+              this.taskproofProgress = { ...this.taskproofProgress, [shortCode]: data };
+            }
+          } catch (e) {
+            lastError = 'Tài khoản phụ chưa chấm được ảnh.';
+          } finally {
+            this.adminProofBusy = '';
+          }
+          if (kept && lastError) this.showToast('Đã thêm ' + kept + ' ảnh. ' + lastError, 'error');
+          else if (kept === 1) this.showToast('Đã thêm 1 ảnh. Gemini đã chấm.');
+          else if (kept > 1) this.showToast('Đã thêm ' + kept + ' ảnh. Gemini đã chấm.');
+          else this.showToast(lastError || 'Không thêm được ảnh', 'error');
         },
 
         async dismissProof(shortCode, proof, name) {
@@ -5207,6 +5456,98 @@
 
       };
     }
+
+    function placeAddProofMenu(menu, trigger) {
+      const rect = trigger.getBoundingClientRect();
+      menu.style.position = 'fixed';
+      menu.style.margin = '0';
+      menu.style.inset = 'auto';
+      const width = menu.offsetWidth;
+      const height = menu.offsetHeight;
+      let top = rect.bottom;
+      let left = rect.left;
+      if (top + height > window.innerHeight) top = Math.max(8, rect.top - height);
+      if (left + width > window.innerWidth) left = Math.max(8, window.innerWidth - width - 8);
+      menu.style.top = top + 'px';
+      menu.style.left = left + 'px';
+    }
+
+    function initAddProofMenus() {
+      const invokers = Object.hasOwn(HTMLButtonElement.prototype, 'commandForElement');
+      const anchorPos = window.CSS && CSS.supports('position-area', 'block-end');
+      const implicitAnchor = typeof ToggleEvent !== 'undefined' && Object.hasOwn(ToggleEvent.prototype, 'source');
+      const enterOnOpen = new WeakSet();
+      let pointerTrigger = null;
+
+      document.addEventListener('pointerdown', (event) => {
+        const trigger = event.target.closest && event.target.closest('.add-proof-trigger');
+        pointerTrigger = trigger || null;
+      }, true);
+
+      document.addEventListener('keydown', (event) => {
+        pointerTrigger = null;
+        const trigger = event.target.closest && event.target.closest('.add-proof-trigger');
+        if (trigger && event.key === 'ArrowDown' && !trigger.disabled) {
+          event.preventDefault();
+          const menu = document.getElementById(trigger.getAttribute('commandfor') || '');
+          if (menu) enterOnOpen.add(menu);
+          trigger.click();
+          return;
+        }
+        const menu = event.target.closest && event.target.closest('.add-proof-menu');
+        if (!menu || (event.key !== 'Home' && event.key !== 'End')) return;
+        const items = Array.from(menu.querySelectorAll('button:not([disabled])'));
+        if (!items.length) return;
+        event.preventDefault();
+        (event.key === 'Home' ? items[0] : items[items.length - 1]).focus();
+      }, true);
+
+      document.addEventListener('click', (event) => {
+        const trigger = event.target.closest && event.target.closest('.add-proof-trigger');
+        if (!trigger || invokers || trigger.disabled) return;
+        const menu = document.getElementById(trigger.getAttribute('commandfor') || '');
+        if (!menu || !menu.showPopover) return;
+        event.preventDefault();
+        if (menu.matches(':popover-open')) menu.hidePopover();
+        else menu.showPopover();
+      });
+
+      document.addEventListener('toggle', (event) => {
+        const menu = event.target;
+        if (!menu || !menu.classList || !menu.classList.contains('add-proof-menu')) return;
+        const trigger = menu.id
+          ? document.querySelector('.add-proof-trigger[commandfor="' + CSS.escape(menu.id) + '"]')
+          : null;
+        const open = event.newState === 'open';
+        if (trigger) trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (!open) return;
+        if (!anchorPos && trigger) placeAddProofMenu(menu, trigger);
+        else if (anchorPos && !implicitAnchor && trigger) {
+          const name = '--' + trigger.id;
+          trigger.style.anchorName = name;
+          menu.style.positionAnchor = name;
+        }
+        const keyboard = enterOnOpen.has(menu) || pointerTrigger !== trigger;
+        enterOnOpen.delete(menu);
+        if (keyboard) {
+          const first = menu.querySelector('button:not([disabled])');
+          if (first) first.focus();
+        } else if (trigger) {
+          trigger.focus();
+        }
+        pointerTrigger = null;
+      }, true);
+
+      document.addEventListener('pointermove', (event) => {
+        const item = event.target.closest && event.target.closest('.add-proof-menu button');
+        if (!item) return;
+        const hit = document.elementFromPoint(event.clientX, event.clientY);
+        if (hit !== item && !(item.contains && item.contains(hit))) return;
+        if (document.activeElement !== item) item.focus();
+      });
+    }
+
+    initAddProofMenus();
   </script>
 </body>
 </html>

@@ -2,6 +2,7 @@
  * Hybrid: dHash chống ảnh chép, Gemini đọc Like/Cmt/Share.
  * Lỗi Vision không claim processed_messages — tin được thử lại.
  * File nằm ở PROOF_DIR/<taskId>/<submissionId>.jpg.
+ * Ảnh admin tải trên dashboard đi ingestAdminProof: cùng Gemini, không nhắc nhóm.
  */
 
 import crypto from 'crypto';
@@ -496,6 +497,193 @@ export async function ingestHybridProof(
     return { outcome: 'discarded', reason: 'proof_cap' };
   }
   return { outcome: 'discarded', reason: 'below_threshold' };
+}
+
+export interface AdminProofInput {
+  taskId: string;
+  uidFrom: string;
+  displayName?: string;
+  image: Buffer;
+}
+
+/**
+ * Dashboard nộp ảnh cho đúng một người trên đúng một việc đang mở.
+ * Gemini và luật ghi giống ảnh nhóm. Không nhắc nhóm, không claim tin Zalo.
+ */
+export async function ingestAdminProof(
+  db: Database.Database,
+  input: AdminProofInput,
+  deps: HybridIngestDeps = {}
+): Promise<HybridIngestResult> {
+  const now = deps.now ?? Date.now;
+  const proofDir = deps.proofDir ?? getProofDir();
+  const newId = deps.newId ?? (() => crypto.randomUUID());
+  const taskId = (input.taskId || '').trim();
+  const requestedUid = (input.uidFrom || '').trim();
+  if (!taskId || !requestedUid || requestedUid === '0' || !input.image?.length) {
+    return { outcome: 'skipped', reason: 'missing_ids' };
+  }
+
+  const task = db
+    .prepare(
+      `SELECT id, short_code, post_type, reference_text, sample_meta,
+              required_actions, required_count, sample_stored_path,
+              status, engine, zca_group_id
+       FROM tasks WHERE id = ?`
+    )
+    .get(taskId) as
+    | (HybridTaskRow & { status: string; engine: string | null; zca_group_id: string | null })
+    | undefined;
+  if (!task || (task.status !== 'collecting' && task.status !== 'overdue')) {
+    return { outcome: 'skipped', reason: 'task_not_open' };
+  }
+  if (task.engine === 'sift') {
+    return { outcome: 'skipped', reason: 'not_hybrid' };
+  }
+  if (!task.sample_stored_path || !fs.existsSync(task.sample_stored_path)) {
+    return { outcome: 'discarded', reason: 'no_reference' };
+  }
+
+  const cleanUid = stripMemberId(requestedUid);
+  const excludeUids = deps.excludeUids ?? getTaskproofExcludeUids(db);
+  if (excludeUids.has(requestedUid) || (cleanUid && excludeUids.has(cleanUid))) {
+    return { outcome: 'skipped', reason: 'excluded_sender' };
+  }
+
+  const progressUid = db
+    .prepare(
+      `SELECT uid_from FROM task_member_progress
+       WHERE task_id = ? AND (uid_from = ? OR uid_from = ?)
+       LIMIT 1`
+    )
+    .get(task.id, requestedUid, cleanUid) as { uid_from: string } | undefined;
+  const uidFrom = progressUid?.uid_from || requestedUid;
+  if (isMemberCompletedForTask(db, task.id, uidFrom, cleanUid)) {
+    return { outcome: 'skipped', reason: 'member_completed' };
+  }
+
+  const zcaGroupId = (task.zca_group_id || '').trim();
+  const displayName = zcaGroupId
+    ? resolveMemberDisplayName(db, zcaGroupId, uidFrom, cleanUid, input.displayName)
+    : (input.displayName || '').trim() || uidFrom;
+  if (zcaGroupId) observeMember(db, zcaGroupId, uidFrom, displayName, now());
+
+  let hashHex: string;
+  try {
+    hashHex = await computeDHashOnly(input.image);
+  } catch {
+    return { outcome: 'discarded', reason: 'malformed_image' };
+  }
+  if (hasSameUserDuplicateHash(db, [task.id], uidFrom, cleanUid, hashHex)) {
+    return { outcome: 'skipped', reason: 'already_submitted' };
+  }
+
+  let proofJpeg: Buffer;
+  try {
+    proofJpeg = await compressProofJpeg(input.image);
+  } catch {
+    return { outcome: 'discarded', reason: 'malformed_image' };
+  }
+
+  const required = requiredOf(task);
+  if (usefulProofCount(db, task.id, uidFrom, cleanUid, required) >= GROUP_PROOF_CAP) {
+    return { outcome: 'discarded', reason: 'proof_cap' };
+  }
+
+  const analyze = deps.analyzeProof ?? analyzeProofAgainstSample;
+  let analysis: ProofAnalysis;
+  try {
+    const sampleJpeg = await getCompressedSample(task.id, task.sample_stored_path);
+    const model = getTaskproofSetting('gemini_model', db);
+    const senderName = displayName.trim();
+    const expectedPage = expectedPageName(task);
+    analysis = await analyze({
+      sampleJpeg,
+      proofJpeg,
+      postType: task.post_type === 'video' ? 'video' : 'image',
+      referenceText: referenceCaption(task),
+      requiredActions: required,
+      ...(expectedPage ? { expectedPageName: expectedPage } : {}),
+      ...(senderName && senderName !== uidFrom && senderName !== cleanUid ? { senderName } : {}),
+      ...(model ? { model } : {}),
+    });
+  } catch (err: unknown) {
+    const label = err instanceof Error ? err.message : 'gemini error';
+    console.error('[TaskProofWorker] Gemini lỗi (admin):', label);
+    return { outcome: 'discarded', reason: 'image_match_failed' };
+  }
+
+  if (!analysis.is_facebook_ui) {
+    return { outcome: 'discarded', reason: 'not_facebook' };
+  }
+  if (!analysis.is_same_post) {
+    return { outcome: 'discarded', reason: 'below_threshold' };
+  }
+  const prevBefore = readProgress(db, task.id, uidFrom, cleanUid);
+  if (!addsRequiredAction(required, analysis, prevBefore)) {
+    return { outcome: 'discarded', reason: 'no_new_action' };
+  }
+
+  const submissionId = newId();
+  let storedPath: string;
+  try {
+    storedPath = proofJpegPath(proofDir, task.id, submissionId);
+  } catch {
+    return { outcome: 'skipped', reason: 'missing_ids' };
+  }
+  const saved = recordPassAtomic(db, {
+    submissionId,
+    task,
+    uidFrom,
+    cleanUid,
+    displayName,
+    imageUrl: 'admin-upload',
+    storedPath,
+    hashHex,
+    analysis,
+    required,
+    now: now(),
+  });
+  if (saved.status === 'duplicate_same_user') {
+    return { outcome: 'skipped', reason: 'already_submitted' };
+  }
+  if (saved.status === 'proof_cap') return { outcome: 'discarded', reason: 'proof_cap' };
+  if (saved.status === 'no_new_action') return { outcome: 'discarded', reason: 'no_new_action' };
+
+  writeProofFile(proofDir, task.id, submissionId, proofJpeg);
+  if (saved.isCompleted) {
+    clearMissingTimer(task.id, cleanUid || uidFrom);
+    let closed = false;
+    if (saved.totalCompleted >= task.required_count) {
+      evictSampleCache(task.id);
+      clearMissingTimersForTask(task.id);
+      closed = closeTaskIfQuotaReached(db, task.id);
+      if (closed && deps.kickReport) {
+        void Promise.resolve(deps.kickReport(task.id)).catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`[TaskProofWorker] kick báo cáo ${task.short_code} lỗi:`, msg);
+        });
+      }
+    }
+    return {
+      outcome: 'recorded',
+      taskId: task.id,
+      shortCode: task.short_code,
+      submissionId,
+      storedPath,
+      score: analysis.confidence,
+      closed,
+    };
+  }
+  return {
+    outcome: 'recorded',
+    taskId: task.id,
+    shortCode: task.short_code,
+    submissionId,
+    storedPath,
+    score: analysis.confidence,
+    closed: false,
+  };
 }
 
 /** Xóa ảnh mẫu và hẹn nhắc của task đã đóng hoặc đã hủy. */

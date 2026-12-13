@@ -114,3 +114,13 @@ export async function postEvictSample(taskId: string): Promise<{ status: number;
   return workerFetch('POST', '/internal/taskproof/evict-sample', { task_id: taskId });
 }
 
+/** Ảnh admin nộp cho một người. Worker gọi Gemini; chờ lâu hơn webhook thường. */
+export async function postAdminProof(body: {
+  task_id: string;
+  uid_from: string;
+  display_name?: string;
+  image: string;
+}): Promise<{ status: number; json: Record<string, unknown> }> {
+  return workerFetch('POST', '/internal/taskproof/admin-proof', body, 60_000);
+}
+

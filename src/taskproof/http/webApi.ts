@@ -38,12 +38,30 @@ import { getTaskByExactShortCode } from '../commands/shortCode';
 import { kickTaskCompletionReport } from '../records/report';
 import { SIFT_FALLBACK_NOTE } from '../engineMode';
 import {
+  postAdminProof,
   postEnsureListening,
   postEngineMode,
   postEvictSample,
   postMaybeStop,
   postRefreshMembers,
 } from './workerClient';
+
+const ADMIN_PROOF_ERROR: Record<string, string> = {
+  no_db: 'Tài khoản phụ chưa chấm được ảnh.',
+  missing_ids: 'Thiếu người hoặc việc.',
+  task_not_open: 'Việc không còn mở.',
+  not_hybrid: 'Việc này không chấm bằng Gemini.',
+  no_reference: 'Việc chưa có ảnh mẫu.',
+  excluded_sender: 'Tài khoản này không tính.',
+  member_completed: 'Người này đã xong.',
+  malformed_image: 'Ảnh phải là JPEG, PNG hoặc WebP.',
+  already_submitted: 'Ảnh này trùng ảnh đã có của người này.',
+  proof_cap: 'Đã đủ 3 ảnh, không nhận thêm.',
+  image_match_failed: 'Gemini chưa chấm được. Thử lại.',
+  not_facebook: 'Ảnh không phải màn hình Facebook.',
+  below_threshold: 'Ảnh không phải bài này.',
+  no_new_action: 'Ảnh không bổ sung phần còn thiếu.',
+};
 
 export const taskproofWebRouter = Router();
 taskproofWebRouter.use(rejectCrossOriginWrite);
@@ -381,6 +399,66 @@ taskproofWebRouter.post(
       }
       const detail = getTaskProgressDetail(task.id);
       res.json({ success: true, ...detail });
+    } catch (error: unknown) {
+      handleRouteError(res, error);
+    }
+  }
+);
+
+taskproofWebRouter.post(
+  '/api/taskproof/tasks/:shortCode/members/:uid/proofs',
+  async (req: Request, res: Response) => {
+    try {
+      const task = openTaskByCode(String(req.params.shortCode || ''));
+      if (!task) {
+        res.status(404).json({ success: false, error: 'Không tìm thấy việc đang mở.' });
+        return;
+      }
+      const uid = String(req.params.uid || '').trim();
+      if (!uid) {
+        res.status(400).json({ success: false, error: 'Thiếu người hoặc việc.' });
+        return;
+      }
+      const image = (req.body || {}).image;
+      const decoded = decodeImagePayload(image);
+      if (!decoded.ok) {
+        res.status(400).json({ success: false, error: decoded.error });
+        return;
+      }
+      const displayName =
+        typeof (req.body || {}).display_name === 'string' ? String(req.body.display_name) : '';
+      let posted: { status: number; json: Record<string, unknown> };
+      try {
+        posted = await postAdminProof({
+          task_id: task.id,
+          uid_from: uid,
+          display_name: displayName,
+          image: typeof image === 'string' ? image : '',
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn('[TaskProof] Không gửi được ảnh admin sang tài khoản phụ:', msg);
+        res.status(503).json({ success: false, error: 'Tài khoản phụ chưa chấm được ảnh.' });
+        return;
+      }
+      const outcome = typeof posted.json.outcome === 'string' ? posted.json.outcome : '';
+      const reason = typeof posted.json.reason === 'string' ? posted.json.reason : '';
+      if (outcome !== 'recorded') {
+        const status = posted.status >= 400 ? posted.status : 409;
+        res.status(status).json({
+          success: false,
+          reason,
+          error: ADMIN_PROOF_ERROR[reason] || 'Không thêm được ảnh.',
+        });
+        return;
+      }
+      const detail = getTaskProgressDetail(task.id);
+      res.json({
+        success: true,
+        outcome: 'recorded',
+        closed: posted.json.closed === true,
+        ...detail,
+      });
     } catch (error: unknown) {
       handleRouteError(res, error);
     }

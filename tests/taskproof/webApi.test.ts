@@ -8,7 +8,7 @@ import { initTaskproofTables } from '../../src/taskproof/records/store';
 import { taskproofWebRouter } from '../../src/taskproof/http/webApi';
 import { getTaskproofSetting } from '../../src/taskproof/records/settings';
 import { kickTaskCompletionReport } from '../../src/taskproof/records/report';
-import { postEngineMode, postRefreshMembers } from '../../src/taskproof/http/workerClient';
+import { postAdminProof, postEngineMode, postRefreshMembers } from '../../src/taskproof/http/workerClient';
 import { SIFT_FALLBACK_NOTE } from '../../src/taskproof/engineMode';
 vi.mock('../../src/taskproof/http/workerClient', () => ({
   postEnsureListening: vi.fn().mockResolvedValue({ status: 200, state: 'listening', raw: {} }),
@@ -16,6 +16,7 @@ vi.mock('../../src/taskproof/http/workerClient', () => ({
   postRefreshMembers: vi.fn().mockResolvedValue({ status: 200, json: { refreshed: [] } }),
   postEngineMode: vi.fn().mockResolvedValue({ status: 200, json: { mode: 'sift' } }),
   postEvictSample: vi.fn().mockResolvedValue({ status: 200, json: { success: true } }),
+  postAdminProof: vi.fn().mockResolvedValue({ status: 200, json: { outcome: 'recorded', closed: false } }),
 }));
 
 vi.mock('../../src/taskproof/records/report', () => ({
@@ -453,6 +454,67 @@ describe('Task-proof Web UI API (Step 12)', () => {
     });
     expect(sift.members.find((m: { user_id: string }) => m.user_id === 'u1')?.status).toBe('done');
     expect(sift.members.find((m: { user_id: string }) => m.user_id === 'u4')?.status).toBe('missing');
+  });
+
+  it('sends an admin photo to the worker and maps Gemini reasons', async () => {
+    const image =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    db.prepare(
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
+        link, reference_text, required_count, deadline, status, created_at, remind_count, engine)
+       VALUES ('t-add', 'ADD100', 'off', 'zca-1', 'https://x', 'c', 2, 1, 'collecting', 1, 0, 'hybrid')`
+    ).run();
+
+    vi.mocked(postAdminProof).mockResolvedValueOnce({
+      status: 200,
+      json: { outcome: 'recorded', closed: false },
+    });
+    const ok = await fetch(`${baseUrl}/api/taskproof/tasks/ADD100/members/u1/proofs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image, display_name: 'Lan' }),
+    });
+    expect(ok.status).toBe(200);
+    const okBody = await ok.json();
+    expect(okBody.success).toBe(true);
+    expect(okBody.outcome).toBe('recorded');
+    expect(okBody.members).toEqual(expect.any(Array));
+    expect(postAdminProof).toHaveBeenCalledWith({
+      task_id: 't-add',
+      uid_from: 'u1',
+      display_name: 'Lan',
+      image,
+    });
+
+    vi.mocked(postAdminProof).mockResolvedValueOnce({
+      status: 409,
+      json: { outcome: 'discarded', reason: 'no_new_action' },
+    });
+    const rejected = await fetch(`${baseUrl}/api/taskproof/tasks/ADD100/members/u1/proofs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image }),
+    });
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({
+      success: false,
+      error: 'Ảnh không bổ sung phần còn thiếu.',
+    });
+
+    vi.mocked(postAdminProof).mockRejectedValueOnce(new Error('worker down'));
+    const down = await fetch(`${baseUrl}/api/taskproof/tasks/ADD100/members/u1/proofs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image }),
+    });
+    expect(down.status).toBe(503);
+
+    const closed = await fetch(`${baseUrl}/api/taskproof/tasks/MISSING/members/u1/proofs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image }),
+    });
+    expect(closed.status).toBe(404);
   });
 
 });

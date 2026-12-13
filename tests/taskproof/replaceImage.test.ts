@@ -20,6 +20,7 @@ vi.mock('../../src/taskproof/http/workerClient', () => ({
   postRefreshMembers: vi.fn(),
   postEngineMode: vi.fn(),
   postEvictSample: vi.fn().mockResolvedValue({ status: 200, json: { success: true } }),
+  postAdminProof: vi.fn(),
 }));
 
 const PNG = Buffer.from(
