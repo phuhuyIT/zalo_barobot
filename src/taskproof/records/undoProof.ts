@@ -18,7 +18,7 @@ export type UndoProofResult =
   | { ok: true }
   | { ok: false; status: number; error: string };
 
-const ACTION_COLUMN: Record<Exclude<UndoProofAction, 'submit'>, string> = {
+const ACTION_COLUMN: Record<Exclude<UndoProofAction, 'submit' | 'drop'>, string> = {
   like: 'detected_like',
   cmt: 'detected_cmt',
   share: 'detected_share',
