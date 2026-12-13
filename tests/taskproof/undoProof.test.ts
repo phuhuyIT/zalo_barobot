@@ -186,6 +186,63 @@ describe('undo a collected proof action', () => {
     const member = detail?.members.find((row) => row.display_name === 'An');
     expect(member?.done_actions).toEqual(['cmt']);
     expect(member?.proofs.filter((proof) => proof.detected_cmt)).toHaveLength(2);
+    expect(undoMemberAction(db, 't1', 'u1_0', 'drop').ok).toBe(false);
     db.close();
+  });
+
+  it('drops every credit on one image and keeps the same action on another image', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'proof-drop-'));
+    const previous = process.env.PROOF_DIR;
+    process.env.PROOF_DIR = dir;
+    const db = openDb();
+    try {
+      db.prepare(
+        `INSERT INTO tasks (
+           id, short_code, official_chat_id, link, reference_text, required_count,
+           deadline, status, created_at, engine, required_actions
+         ) VALUES ('t1', 'ABC123', 'off', 'https://x', 'cap', 1, 100, 'collecting', 1, 'hybrid', ?)`
+      ).run(JSON.stringify(['like', 'cmt']));
+      db.prepare(
+        `INSERT INTO task_member_progress (
+           task_id, uid_from, display_name, has_liked, has_commented, has_shared,
+           is_completed, updated_at, completed_at
+         ) VALUES ('t1', 'u1', 'An', 1, 1, 0, 1, 10, 10)`
+      ).run();
+      const bothFile = path.join(dir, 't1', 'both-shot.jpg');
+      const likeFile = path.join(dir, 't1', 'like-shot.jpg');
+      fs.mkdirSync(path.dirname(bothFile), { recursive: true });
+      fs.writeFileSync(bothFile, Buffer.from([0xff, 0xd8, 0xff]));
+      fs.writeFileSync(likeFile, Buffer.from([0xff, 0xd8, 0xff]));
+      db.prepare(
+        `INSERT INTO submissions (
+           id, task_id, uid_from, display_name, image_url, stored_path, match_score, created_at,
+           proof_origin, detected_like, detected_cmt, detected_share, verdict
+         ) VALUES ('both-shot', 't1', 'u1', 'An', 'https://img', ?, 1, 1, 'group', 1, 1, 0, 'PASS')`
+      ).run(bothFile);
+      db.prepare(
+        `INSERT INTO submissions (
+           id, task_id, uid_from, display_name, image_url, stored_path, match_score, created_at,
+           proof_origin, detected_like, detected_cmt, detected_share, verdict
+         ) VALUES ('like-shot', 't1', 'u1', 'An', 'https://img', ?, 1, 2, 'group', 1, 0, 0, 'PASS')`
+      ).run(likeFile);
+
+      expect(undoCollectedProof(db, 't1', 'both-shot', 'drop').ok).toBe(true);
+      expect(fs.existsSync(bothFile)).toBe(false);
+      const dropped = db
+        .prepare(`SELECT verdict, stored_path, detected_like, detected_cmt FROM submissions WHERE id = 'both-shot'`)
+        .get() as { verdict: string; stored_path: string | null; detected_like: number; detected_cmt: number };
+      expect(dropped).toEqual({ verdict: 'UNDO', stored_path: null, detected_like: 0, detected_cmt: 0 });
+      const progress = db
+        .prepare(`SELECT has_liked, has_commented, is_completed FROM task_member_progress WHERE uid_from = 'u1'`)
+        .get() as { has_liked: number; has_commented: number; is_completed: number };
+      expect(progress).toEqual({ has_liked: 1, has_commented: 0, is_completed: 0 });
+      expect(getTaskProgressDetail('t1', db)?.members[0].proofs.map((proof) => proof.id)).toEqual(['like-shot']);
+      expect(fs.existsSync(likeFile)).toBe(true);
+    } finally {
+      db.close();
+      if (previous === undefined) delete process.env.PROOF_DIR;
+      else process.env.PROOF_DIR = previous;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

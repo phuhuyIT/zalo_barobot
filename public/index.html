@@ -618,6 +618,43 @@
       object-fit: contain;
     }
 
+    .proof-frame {
+      position: relative;
+    }
+
+    .proof-dismiss {
+      position: absolute;
+      z-index: 2;
+      top: 0.25rem;
+      right: 0.25rem;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 48px;
+      height: 48px;
+      min-width: 48px;
+      min-height: 48px;
+      margin: 0;
+      padding: 0;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      border-radius: 999px;
+      background: #18181b;
+      color: #fff;
+      font-size: 1.75rem;
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+    }
+
+    .proof-dismiss:hover {
+      background: #3f3f46;
+    }
+
+    .proof-dismiss:disabled {
+      opacity: 0.45;
+      cursor: default;
+    }
+
     .proof-actions {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -2648,7 +2685,7 @@
                             x-show="(t.status === 'collecting' || t.status === 'overdue') && m.proofs && m.proofs.length"
                             class="flex flex-col gap-2"
                           >
-                            <p class="text-[11px] text-zinc-400">Ảnh hệ thống đã thu. Tải từ máy hoặc dán vào ảnh để đổi. Hoàn tác xóa ảnh khỏi bộ nhớ. Ảnh cũng bị xóa khi việc đóng.</p>
+                            <p class="text-[11px] text-zinc-400">Ảnh hệ thống đã thu. Tải từ máy hoặc dán vào ảnh để đổi. Dấu × ở góc phải bỏ ảnh đó. Việc chỉ có trên ảnh này được tính lại là chưa làm.</p>
                             <div class="proof-row" tabindex="0" role="group" aria-label="Ảnh đã thu">
                             <template x-for="proof in m.proofs" :key="proof.id">
                               <figure class="proof-shot" data-image-card>
@@ -2664,24 +2701,33 @@
                                   @beforeinput="guardPasteZoneInput($event)"
                                   @keydown="guardPasteZoneKey($event)"
                                 >
-                                  <a
-                                    contenteditable="false"
-                                    :href="proofUrl(t.short_code, proof.id)"
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    @click.stop
-                                  >
-                                    <img
-                                      :src="proofUrl(t.short_code, proof.id)"
-                                      :alt="'Ảnh đã thu của ' + m.display_name"
-                                      width="240"
-                                      height="160"
-                                      loading="lazy"
-                                      decoding="async"
+                                  <div class="proof-frame">
+                                    <a
                                       contenteditable="false"
-                                      class="rounded-lg border border-white/10 bg-black"
-                                    />
-                                  </a>
+                                      :href="proofUrl(t.short_code, proof.id)"
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      @click.stop
+                                    >
+                                      <img
+                                        :src="proofUrl(t.short_code, proof.id)"
+                                        :alt="'Ảnh đã thu của ' + m.display_name"
+                                        width="240"
+                                        height="160"
+                                        loading="lazy"
+                                        decoding="async"
+                                        contenteditable="false"
+                                        class="rounded-lg border border-white/10 bg-black"
+                                      />
+                                    </a>
+                                    <button
+                                      type="button"
+                                      class="proof-dismiss"
+                                      contenteditable="false"
+                                      :aria-label="'Bỏ ảnh đã thu của ' + m.display_name"
+                                      @click.stop="dismissProof(t.short_code, proof, m.display_name)"
+                                    ><span aria-hidden="true">×</span></button>
+                                  </div>
                                 </div>
                                 <div class="proof-actions">
                                   <label class="btn proof-action" :for="'proof-file-' + proof.id">Tải từ máy</label>
@@ -2700,36 +2746,6 @@
                                   :disabled="imageReplaceBusy === 'proof:' + proof.id"
                                   @change="onTaskImageFile($event, { kind: 'proof', shortCode: t.short_code, submissionId: proof.id, name: m.display_name })"
                                 />
-                                <div class="flex flex-col gap-1.5">
-                                  <button
-                                    type="button"
-                                    class="btn"
-                                    style="min-height: 48px;"
-                                    x-show="proofCredits(proof, 'like')"
-                                    @click.stop="undoProof(t.short_code, proof.id, 'like', m.display_name)"
-                                  >Hoàn tác Like</button>
-                                  <button
-                                    type="button"
-                                    class="btn"
-                                    style="min-height: 48px;"
-                                    x-show="proofCredits(proof, 'cmt')"
-                                    @click.stop="undoProof(t.short_code, proof.id, 'cmt', m.display_name)"
-                                  >Hoàn tác Bình luận</button>
-                                  <button
-                                    type="button"
-                                    class="btn"
-                                    style="min-height: 48px;"
-                                    x-show="proofCredits(proof, 'share')"
-                                    @click.stop="undoProof(t.short_code, proof.id, 'share', m.display_name)"
-                                  >Hoàn tác Chia sẻ</button>
-                                  <button
-                                    type="button"
-                                    class="btn"
-                                    style="min-height: 48px;"
-                                    x-show="taskproofProgress[t.short_code].mode === 'sift' && proof.counted && !proof.detected_like && !proof.detected_cmt && !proof.detected_share"
-                                    @click.stop="undoProof(t.short_code, proof.id, 'submit', m.display_name)"
-                                  >Không tính ảnh này</button>
-                                </div>
                               </figure>
                             </template>
                             </div>
@@ -3729,39 +3745,29 @@
           }
         },
 
-        proofCredits(proof, action) {
-          if (!proof || !proof.counted) return false;
-          if (action === 'like') return Boolean(proof.detected_like);
-          if (action === 'cmt') return Boolean(proof.detected_cmt);
-          if (action === 'share') return Boolean(proof.detected_share);
-          return false;
-        },
-
-        async undoProof(shortCode, submissionId, action, name) {
-          await this.postProofUndo(
-            '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/proofs/' + encodeURIComponent(submissionId) + '/undo',
-            shortCode,
-            action,
-            name
-          );
-        },
-
-        async postProofUndo(url, shortCode, action, name) {
-          const label = action === 'submit' ? 'ảnh này' : this.actionShortLabel(action);
-          if (!confirm('Hoàn tác ' + label + ' của ' + name + '? Hành động này sẽ được tính là chưa làm.')) return;
+        async dismissProof(shortCode, proof, name) {
+          const parts = [];
+          if (proof && proof.detected_like) parts.push(this.actionShortLabel('like'));
+          if (proof && proof.detected_cmt) parts.push(this.actionShortLabel('cmt'));
+          if (proof && proof.detected_share) parts.push(this.actionShortLabel('share'));
+          const label = parts.length ? parts.join(', ') : 'Ảnh này';
+          if (!confirm('Bỏ ảnh của ' + name + '? ' + label + ' trên ảnh này sẽ không còn được tính.')) return;
           try {
-            const res = await fetch(url, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ action }),
-            });
+            const res = await fetch(
+              '/api/taskproof/tasks/' + encodeURIComponent(shortCode) + '/proofs/' + encodeURIComponent(proof.id) + '/undo',
+              {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ action: 'drop' }),
+              }
+            );
             const data = await this.readApiJson(res);
             if (!data.success) {
-              this.showToast(data.error || 'Không hoàn tác được', 'error');
+              this.showToast(data.error || 'Không bỏ được ảnh', 'error');
               return;
             }
             this.taskproofProgress = { ...this.taskproofProgress, [shortCode]: data };
-            this.showToast('Đã hoàn tác ' + label + '. Tính là chưa làm.');
+            this.showToast('Đã bỏ ảnh. ' + label + ' trên ảnh này không còn được tính.');
             await this.fetchTaskproofData();
           } catch (e) {
             this.showToast(e.message, 'error');

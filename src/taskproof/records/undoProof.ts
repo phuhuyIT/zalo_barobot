@@ -12,7 +12,7 @@ import { getProofDir } from '../env';
 import { stripMemberId } from '../worker/memberCache';
 import { proofDirectory } from './proofPath';
 
-export type UndoProofAction = 'like' | 'cmt' | 'share' | 'submit';
+export type UndoProofAction = 'like' | 'cmt' | 'share' | 'submit' | 'drop';
 
 export type UndoProofResult =
   | { ok: true }
@@ -74,14 +74,22 @@ export function undoCollectedProof(
   }
 
   const run = db.transaction((): UndoProofResult => {
-    if (action === 'submit') {
+    if (action === 'drop' || action === 'submit') {
       if (submission.verdict === 'UNDO') {
         return { ok: false, status: 409, error: 'Ảnh này đã được bỏ tính.' };
       }
-      db.prepare(`UPDATE submissions SET verdict = 'UNDO' WHERE id = ? AND task_id = ?`).run(
-        submissionId,
-        taskId
-      );
+      if (action === 'drop') {
+        db.prepare(
+          `UPDATE submissions
+           SET detected_like = 0, detected_cmt = 0, detected_share = 0
+           WHERE id = ? AND task_id = ?`
+        ).run(submissionId, taskId);
+      } else {
+        db.prepare(`UPDATE submissions SET verdict = 'UNDO' WHERE id = ? AND task_id = ?`).run(
+          submissionId,
+          taskId
+        );
+      }
     } else {
       const column = ACTION_COLUMN[action];
       const flagged =
@@ -237,6 +245,9 @@ export function undoMemberAction(
   uid: string,
   action: UndoProofAction
 ): UndoProofResult {
+  if (action === 'drop') {
+    return { ok: false, status: 400, error: 'Hành động không hợp lệ.' };
+  }
   const task = loadOpenTask(db, taskId);
   if (!('id' in task)) return task;
   const mine = countedProofsFor(db, taskId, uid);

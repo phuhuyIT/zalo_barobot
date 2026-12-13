@@ -199,7 +199,7 @@ taskproofWebRouter.get('/api/taskproof/tasks/:shortCode/progress', (req: Request
   }
 });
 
-const UNDO_ACTIONS = new Set<UndoProofAction>(['like', 'cmt', 'share', 'submit']);
+const UNDO_ACTIONS = new Set<UndoProofAction>(['like', 'cmt', 'share', 'submit', 'drop']);
 
 taskproofWebRouter.get(
   '/api/taskproof/tasks/:shortCode/proofs/:submissionId',
