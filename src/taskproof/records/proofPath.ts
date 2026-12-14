@@ -25,3 +25,7 @@ export function proofJpegPath(proofDir: string, taskId: string, submissionId: st
   const id = assertSegment(submissionId, 'submission id');
   return path.join(proofDirectory(proofDir, taskId), `${id}.jpg`);
 }
+
+export function reportCollagePath(proofDir: string, taskId: string): string {
+  return path.join(proofDirectory(proofDir, taskId), 'report-collage.jpg');
+}

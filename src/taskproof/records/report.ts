@@ -2,19 +2,28 @@
  * report.ts
  *
  * T6 — báo cáo hoàn thành (official bot only).
- * sendPhoto chỉ nhận URL https (không đường dẫn đĩa).
+ * sendPhoto chỉ nhận URL https (không đường dẫn đĩa) và chỉ gửi 1 ảnh mỗi tin nhắn.
+ * Task có >= 2 minh chứng được ghép thành 1 ảnh tổng hợp (collage) rồi gửi 1 lần sendPhoto.
  * Ảnh minh chứng và câu "Đã báo cáo task …" chỉ vào chat 1-1 admin
  * (admin_official_chat_id). Không gửi nhóm báo cáo hay nhóm task.
  * Ảnh không có caption. Một ảnh chết: log + bỏ qua, không hủy cả báo cáo.
  * /huy (cancelled) không vào hàng đợi này. Xóa proofs sau khi set reported_at.
  */
 
+import crypto from 'crypto';
+import fs from 'fs';
+import fsp from 'fs/promises';
+import path from 'path';
 import Database from 'better-sqlite3';
 import { getDatabase } from '../../store';
 import { getSharedZaloClient } from '../../core/zaloClient';
 import { withTimeout } from '../asyncTimeout';
 import { buildTokenGatedUrl, getProofDir } from '../env';
+import { downloadImageBytes } from '../worker/imageFetch';
+import { loadSession } from '../worker/session';
 import { deleteTaskProofDir } from './lifecycle';
+import { reportCollagePath } from './proofPath';
+import { buildReportCollage } from './reportCollage';
 import { getTaskproofSetting } from './settings';
 import { listMissingTaskproofTables } from './store';
 
@@ -41,6 +50,8 @@ export interface ReportSendDeps {
   sendPhoto?: (chatId: string, photoUrl: string, caption?: string) => Promise<unknown>;
   sendMessage?: (chatId: string, text: string) => Promise<unknown>;
   proofFileUrl?: (submissionId: string) => string;
+  reportCollageUrl?: (taskId: string) => string;
+  downloadImage?: (url: string) => Promise<Buffer | null>;
   proofDir?: string;
   now?: () => number;
   /** Chat 1-1 nhận ảnh và câu đã báo cáo. Mặc định admin_official_chat_id. */
@@ -198,34 +209,140 @@ async function sendOneProofPhoto(
   return 'skip';
 }
 
+function resolveInsideRoot(rootDir: string, filePath: string): string | null {
+  if (!filePath) return null;
+  const root = path.resolve(rootDir);
+  const resolved = path.resolve(filePath);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) return null;
+  return resolved;
+}
+
+async function loadSubmissionBytes(
+  sub: ReportSubmission,
+  proofDir: string,
+  downloadImage: (url: string) => Promise<Buffer | null>
+): Promise<Buffer | null> {
+  if (sub.stored_path) {
+    const jailed = resolveInsideRoot(proofDir, sub.stored_path);
+    if (jailed) {
+      try {
+        const buf = await fsp.readFile(jailed);
+        if (buf.length > 0) return buf;
+      } catch {
+        // file đã mất hoặc chưa ghi kịp — thử tải lại từ CDN nếu có
+      }
+    }
+  }
+  if (isHttpsUrl(sub.image_url)) {
+    try {
+      const buf = await downloadImage(sub.image_url);
+      if (buf && buf.length > 0) return buf;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function writeCollageAtomic(filePath: string, bytes: Buffer): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, bytes);
+    fs.renameSync(tmp, filePath);
+  } catch (err: unknown) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
 async function deliverPhotosToChat(
   chatId: string,
   task: UnreportedTask,
   submissions: ReportSubmission[],
   deps: Required<Pick<ReportSendDeps, 'sendPhoto'>> & {
     proofFileUrl: (id: string) => string;
+    reportCollageUrl: (taskId: string) => string;
+    downloadImage: (url: string) => Promise<Buffer | null>;
+    proofDir: string;
   }
 ): Promise<{ photosSent: number; photosSkipped: number }> {
-  let photosSent = 0;
-  let photosSkipped = 0;
-  for (const sub of submissions) {
+  if (submissions.length === 0) {
+    return { photosSent: 0, photosSkipped: 0 };
+  }
+
+  if (submissions.length === 1) {
     try {
       const outcome = await sendOneProofPhoto(
         chatId,
-        sub,
+        submissions[0],
         task.short_code,
         deps.sendPhoto,
         deps.proofFileUrl
       );
-      if (outcome === 'ok') photosSent += 1;
-      else photosSkipped += 1;
+      return outcome === 'ok'
+        ? { photosSent: 1, photosSkipped: 0 }
+        : { photosSent: 0, photosSkipped: 1 };
     } catch (err: unknown) {
-      photosSkipped += 1;
       const msg = err instanceof Error ? err.message : String(err);
-      console.warn(`[TaskProof] Ảnh ${sub.id} lỗi, bỏ qua:`, msg);
+      console.warn(`[TaskProof] Ảnh ${submissions[0].id} lỗi, bỏ qua:`, msg);
+      return { photosSent: 0, photosSkipped: 1 };
     }
   }
-  return { photosSent, photosSkipped };
+
+  const loaded: Buffer[] = [];
+  let missingCount = 0;
+  for (const sub of submissions) {
+    const buf = await loadSubmissionBytes(sub, deps.proofDir, deps.downloadImage);
+    if (buf) {
+      loaded.push(buf);
+    } else {
+      missingCount += 1;
+      console.warn(`[TaskProof] Bỏ qua ảnh chết ${sub.id} (task ${task.short_code})`);
+    }
+  }
+
+  if (loaded.length === 0) {
+    return { photosSent: 0, photosSkipped: submissions.length };
+  }
+
+  let collage;
+  try {
+    collage = await buildReportCollage(loaded);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[TaskProof] Ghép ảnh báo cáo thất bại (task ${task.short_code}):`, msg);
+    return { photosSent: 0, photosSkipped: submissions.length };
+  }
+
+  if (!collage || collage.included === 0) {
+    return { photosSent: 0, photosSkipped: submissions.length };
+  }
+
+  const photosSkipped = missingCount + collage.skipped;
+  try {
+    const targetPath = reportCollagePath(deps.proofDir, task.id);
+    writeCollageAtomic(targetPath, collage.buffer);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[TaskProof] Ghi ảnh tổng hợp thất bại (task ${task.short_code}):`, msg);
+    return { photosSent: 0, photosSkipped: submissions.length };
+  }
+
+  const collageUrl = deps.reportCollageUrl(task.id);
+  if (!isHttpsUrl(collageUrl)) {
+    console.warn(`[TaskProof] Không tạo được URL HTTPS cho ảnh tổng hợp (task ${task.short_code})`);
+    return { photosSent: 0, photosSkipped: submissions.length };
+  }
+
+  try {
+    await withTimeout(deps.sendPhoto(chatId, collageUrl), SEND_PHOTO_TIMEOUT_MS, 'sendPhoto timeout');
+    return { photosSent: collage.included, photosSkipped };
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.warn(`[TaskProof] sendPhoto ảnh tổng hợp thất bại (task ${task.short_code}):`, msg);
+    return { photosSent: 0, photosSkipped: submissions.length };
+  }
 }
 
 function photosLanded(submissionCount: number, photosSent: number): boolean {
@@ -325,11 +442,15 @@ async function sendTaskCompletionReportOnce(
   const sendPhoto = deps.sendPhoto ?? defaultSendPhoto;
   const sendMessage = deps.sendMessage ?? defaultSendMessage;
   const proofFileUrl = deps.proofFileUrl ?? ((id: string) => buildTokenGatedUrl(`/internal/taskproof/file/${id}`));
+  const reportCollageUrl =
+    deps.reportCollageUrl ?? ((id: string) => buildTokenGatedUrl(`/internal/taskproof/report/${id}`));
+  const downloadImage =
+    deps.downloadImage ?? ((url: string) => downloadImageBytes(url, { session: loadSession() }));
   const proofDir = deps.proofDir ?? getProofDir();
   const now = deps.now ?? Date.now;
   const submissions = listSubmissionsForTask(task.id, db);
 
-  const photoDeps = { sendPhoto, proofFileUrl };
+  const photoDeps = { sendPhoto, proofFileUrl, reportCollageUrl, downloadImage, proofDir };
   const adminChatId = resolveAdminReportChatId(db, deps.getAdminChatId);
   if (!adminChatId) {
     console.warn(`[TaskProof] Không có admin_official_chat_id, bỏ qua báo cáo ${task.short_code}.`);

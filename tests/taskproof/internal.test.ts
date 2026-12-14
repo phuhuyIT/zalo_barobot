@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import sharp from 'sharp';
 import { Server } from 'http';
 import { AddressInfo } from 'net';
 
@@ -265,6 +266,45 @@ describe('official-bot task-proof internal routes (Step 5)', () => {
     const traversalQ = signedQueryString('/internal/taskproof/qr/../secret', 60_000);
     const traversal = await fetch(`${baseUrl}/internal/taskproof/qr/../secret?${traversalQ}`);
     expect(traversal.status).toBe(404);
+  });
+
+  it('serves pre-encoded report collage JPEG with HMAC without downscaling and 404s invalid requests', async () => {
+    const taskDir = path.join(tmp, 'task123');
+    fs.mkdirSync(taskDir, { recursive: true });
+    const collagePath = path.join(taskDir, 'report-collage.jpg');
+    const wideJpeg = await sharp({
+      create: { width: 1600, height: 1200, channels: 3, background: { r: 240, g: 240, b: 240 } },
+    })
+      .jpeg({ quality: 80, progressive: false })
+      .toBuffer();
+    fs.writeFileSync(collagePath, wideJpeg);
+
+    const denied = await fetch(`${baseUrl}/internal/taskproof/report/task123`);
+    expect(denied.status).toBe(403);
+
+    const q = signedQueryString('/internal/taskproof/report/task123', 60_000);
+    const ok = await fetch(`${baseUrl}/internal/taskproof/report/task123?${q}`);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('content-type')).toMatch(/image\/jpeg/);
+    const served = Buffer.from(await ok.arrayBuffer());
+    expect(ok.headers.get('content-length')).toBe(String(wideJpeg.length));
+    expect(served.equals(wideJpeg)).toBe(true);
+
+    const missingQ = signedQueryString('/internal/taskproof/report/missing_task', 60_000);
+    const missing = await fetch(`${baseUrl}/internal/taskproof/report/missing_task?${missingQ}`);
+    expect(missing.status).toBe(404);
+
+    // Non-JPEG file at report-collage.jpg should 404
+    const badTaskDir = path.join(tmp, 'badtask');
+    fs.mkdirSync(badTaskDir, { recursive: true });
+    fs.writeFileSync(path.join(badTaskDir, 'report-collage.jpg'), PNG);
+    const badQ = signedQueryString('/internal/taskproof/report/badtask', 60_000);
+    const badRes = await fetch(`${baseUrl}/internal/taskproof/report/badtask?${badQ}`);
+    expect(badRes.status).toBe(404);
+
+    const travQ = signedQueryString('/internal/taskproof/report/../secret', 60_000);
+    const travRes = await fetch(`${baseUrl}/internal/taskproof/report/../secret?${travQ}`);
+    expect(travRes.status).toBe(404);
   });
 
   it('report-now requires INTERNAL_API_KEY and kicks the named task', async () => {

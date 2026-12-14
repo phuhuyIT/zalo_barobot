@@ -1,10 +1,12 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import sharp from 'sharp';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import { configureSqliteConnection, initTables } from '../../src/store';
 import { initTaskproofTables } from '../../src/taskproof/records/store';
+import { reportCollagePath } from '../../src/taskproof/records/proofPath';
 import {
   formatAdminReportedNotice,
   kickTaskCompletionReport,
@@ -73,7 +75,12 @@ describe('T6 completion report (Step 10)', () => {
     const taskDir = path.join(proofRoot, 't1');
     fs.mkdirSync(taskDir, { recursive: true });
     const livePath = path.join(taskDir, 's2.jpg');
-    fs.writeFileSync(livePath, Buffer.from('jpeg'));
+    const tinyJpeg = await sharp({
+      create: { width: 100, height: 180, channels: 3, background: { r: 20, g: 120, b: 220 } },
+    })
+      .jpeg()
+      .toBuffer();
+    fs.writeFileSync(livePath, tinyJpeg);
 
     insertTask(db, { id: 't1', code: 'REP001' });
     insertSub(db, {
@@ -93,16 +100,15 @@ describe('T6 completion report (Step 10)', () => {
       imageUrl: 'https://cdn.example/b.jpg',
     });
 
-    const sendPhoto = vi.fn(async (_chatId: string, photoUrl: string) => {
-      if (photoUrl.includes('dead1')) throw new Error('invalid photo URL');
-      return { messageId: 'p' };
-    });
+    const sendPhoto = vi.fn().mockResolvedValue({ messageId: 'p' });
     const sendMessage = vi.fn().mockResolvedValue({ messageId: 'm' });
 
     const results = await reportUnreportedCompletedTasks(db, {
       sendPhoto,
       sendMessage,
       proofFileUrl: (id) => `https://public.example/internal/taskproof/file/${id}?key=k`,
+      reportCollageUrl: (id) => `https://public.example/internal/taskproof/report/${id}?sig=s`,
+      downloadImage: async () => null,
       proofDir: proofRoot,
       now: () => 999,
       getAdminChatId: () => 'admin_dm',
@@ -115,8 +121,11 @@ describe('T6 completion report (Step 10)', () => {
     expect(results[0].destination).toBe('admin_dm');
     expect(sendMessage).toHaveBeenCalledTimes(1);
     expect(sendMessage).toHaveBeenCalledWith('admin_dm', 'Đã báo cáo task REP001.');
-    expect(sendPhoto.mock.calls.every((call) => call[0] === 'admin_dm' && call.length === 2)).toBe(true);
-    expect(sendPhoto.mock.calls.some((c) => String(c[1]).includes('dead1'))).toBe(true);
+    expect(sendPhoto).toHaveBeenCalledTimes(1);
+    expect(sendPhoto).toHaveBeenCalledWith(
+      'admin_dm',
+      'https://public.example/internal/taskproof/report/t1?sig=s'
+    );
 
     const row = db
       .prepare(`SELECT reported_at, status FROM tasks WHERE id = 't1'`)
@@ -124,6 +133,194 @@ describe('T6 completion report (Step 10)', () => {
     expect(row.status).toBe('completed');
     expect(row.reported_at).toBe(999);
     expect(fs.existsSync(taskDir)).toBe(false);
+    db.close();
+  });
+
+  it('stitches multiple local proof JPEGs into 1 collage and sends 1 photo message', async () => {
+    const db = openDb();
+    const proofRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-proof-'));
+    dirs.push(proofRoot);
+    const taskDir = path.join(proofRoot, 't-multi');
+    fs.mkdirSync(taskDir, { recursive: true });
+
+    insertTask(db, { id: 't-multi', code: 'MUL001' });
+    for (let i = 1; i <= 3; i += 1) {
+      const p = path.join(taskDir, `s${i}.jpg`);
+      const buf = await sharp({
+        create: {
+          width: 400,
+          height: 700,
+          channels: 3,
+          background: { r: 40 * i, g: 100, b: 220 - 30 * i },
+        },
+      })
+        .jpeg()
+        .toBuffer();
+      fs.writeFileSync(p, buf);
+      insertSub(db, {
+        id: `sm${i}`,
+        taskId: 't-multi',
+        uid: `u${i}`,
+        name: `User ${i}`,
+        storedPath: p,
+        imageUrl: `https://cdn.example/s${i}.jpg`,
+      });
+    }
+
+    let capturedCollageBytes: Buffer | null = null;
+    const sendPhoto = vi.fn(async () => {
+      const collageFile = reportCollagePath(proofRoot, 't-multi');
+      expect(fs.existsSync(collageFile)).toBe(true);
+      capturedCollageBytes = fs.readFileSync(collageFile);
+      return { messageId: 'p-collage' };
+    });
+    const sendMessage = vi.fn().mockResolvedValue({ messageId: 'm' });
+
+    const results = await reportUnreportedCompletedTasks(db, {
+      sendPhoto,
+      sendMessage,
+      reportCollageUrl: (id) => `https://public.example/internal/taskproof/report/${id}?sig=ok`,
+      proofDir: proofRoot,
+      now: () => 2026,
+      getAdminChatId: () => 'admin_dm',
+    });
+
+    expect(results).toHaveLength(1);
+    expect(results[0].reported).toBe(true);
+    expect(results[0].photosSent).toBe(3);
+    expect(results[0].photosSkipped).toBe(0);
+    expect(sendPhoto).toHaveBeenCalledTimes(1);
+    expect(sendPhoto).toHaveBeenCalledWith(
+      'admin_dm',
+      'https://public.example/internal/taskproof/report/t-multi?sig=ok'
+    );
+    expect(capturedCollageBytes).not.toBeNull();
+    const meta = await sharp(capturedCollageBytes!).metadata();
+    expect(meta.format).toBe('jpeg');
+    expect(meta.isProgressive).toBe(false);
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    expect(sendMessage).toHaveBeenCalledWith('admin_dm', 'Đã báo cáo task MUL001.');
+    expect(fs.existsSync(taskDir)).toBe(false);
+    db.close();
+  });
+
+  it('downloads missing local proofs via downloadImage fallback and combines into 1 collage', async () => {
+    const db = openDb();
+    const proofRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-proof-'));
+    dirs.push(proofRoot);
+    const taskDir = path.join(proofRoot, 't-dl');
+    fs.mkdirSync(taskDir, { recursive: true });
+
+    const localBuf = await sharp({
+      create: { width: 360, height: 640, channels: 3, background: { r: 200, g: 50, b: 50 } },
+    })
+      .jpeg()
+      .toBuffer();
+    const remoteBuf = await sharp({
+      create: { width: 360, height: 640, channels: 3, background: { r: 50, g: 50, b: 200 } },
+    })
+      .jpeg()
+      .toBuffer();
+
+    const localPath = path.join(taskDir, 'local.jpg');
+    fs.writeFileSync(localPath, localBuf);
+
+    insertTask(db, { id: 't-dl', code: 'DL0001' });
+    insertSub(db, {
+      id: 's-loc',
+      taskId: 't-dl',
+      uid: 'u1',
+      name: 'One',
+      storedPath: localPath,
+      imageUrl: 'https://cdn.example/loc.jpg',
+    });
+    insertSub(db, {
+      id: 's-rem',
+      taskId: 't-dl',
+      uid: 'u2',
+      name: 'Two',
+      storedPath: path.join(taskDir, 'missing-on-disk.jpg'),
+      imageUrl: 'https://cdn.example/rem.jpg',
+    });
+
+    const downloadImage = vi.fn().mockResolvedValue(remoteBuf);
+    const sendPhoto = vi.fn().mockResolvedValue({ messageId: 'p' });
+    const sendMessage = vi.fn().mockResolvedValue({ messageId: 'm' });
+
+    const results = await reportUnreportedCompletedTasks(db, {
+      sendPhoto,
+      sendMessage,
+      downloadImage,
+      reportCollageUrl: (id) => `https://public.example/internal/taskproof/report/${id}?sig=dl`,
+      proofDir: proofRoot,
+      now: () => 55,
+      getAdminChatId: () => 'admin_dm',
+    });
+
+    expect(results[0].reported).toBe(true);
+    expect(results[0].photosSent).toBe(2);
+    expect(results[0].photosSkipped).toBe(0);
+    expect(downloadImage).toHaveBeenCalledTimes(1);
+    expect(downloadImage).toHaveBeenCalledWith('https://cdn.example/rem.jpg');
+    expect(sendPhoto).toHaveBeenCalledTimes(1);
+    expect(sendPhoto).toHaveBeenCalledWith(
+      'admin_dm',
+      'https://public.example/internal/taskproof/report/t-dl?sig=dl'
+    );
+    expect(sendMessage).toHaveBeenCalledTimes(1);
+    db.close();
+  });
+
+  it('leaves proofs on disk and reported_at null when collage sendPhoto rejects', async () => {
+    const db = openDb();
+    const proofRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-proof-'));
+    dirs.push(proofRoot);
+    const taskDir = path.join(proofRoot, 't-retry');
+    fs.mkdirSync(taskDir, { recursive: true });
+
+    insertTask(db, { id: 't-retry', code: 'RTY001' });
+    for (let i = 1; i <= 2; i += 1) {
+      const p = path.join(taskDir, `s${i}.jpg`);
+      const buf = await sharp({
+        create: { width: 200, height: 300, channels: 3, background: { r: 90, g: 90 * i, b: 40 } },
+      })
+        .jpeg()
+        .toBuffer();
+      fs.writeFileSync(p, buf);
+      insertSub(db, {
+        id: `sr${i}`,
+        taskId: 't-retry',
+        uid: `u${i}`,
+        name: `User ${i}`,
+        storedPath: p,
+        imageUrl: `https://cdn.example/r${i}.jpg`,
+      });
+    }
+
+    const sendPhoto = vi.fn().mockRejectedValue(new Error('network error'));
+    const sendMessage = vi.fn().mockResolvedValue({ messageId: 'm' });
+
+    const results = await reportUnreportedCompletedTasks(db, {
+      sendPhoto,
+      sendMessage,
+      reportCollageUrl: (id) => `https://public.example/internal/taskproof/report/${id}?sig=rt`,
+      proofDir: proofRoot,
+      now: () => 88,
+      getAdminChatId: () => 'admin_dm',
+    });
+
+    expect(results[0].reported).toBe(false);
+    expect(results[0].destination).toBeNull();
+    expect(results[0].error).toBe('admin photo send failed');
+    expect(sendPhoto).toHaveBeenCalledTimes(1);
+    expect(sendMessage).not.toHaveBeenCalled();
+
+    const row = db.prepare(`SELECT reported_at FROM tasks WHERE id = 't-retry'`).get() as {
+      reported_at: number | null;
+    };
+    expect(row.reported_at).toBeNull();
+    expect(fs.existsSync(path.join(taskDir, 's1.jpg'))).toBe(true);
+    expect(fs.existsSync(path.join(taskDir, 's2.jpg'))).toBe(true);
     db.close();
   });
 

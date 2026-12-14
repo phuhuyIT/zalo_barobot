@@ -10,6 +10,7 @@
 import fsp from 'fs/promises';
 import path from 'path';
 import { sniffImageKind } from '../imageKind';
+import { reportCollagePath } from '../records/proofPath';
 import { toReportJpeg } from '../records/reportJpeg';
 import { Router, Request, Response } from 'express';
 import { getSharedZaloClient } from '../../core/zaloClient';
@@ -134,6 +135,19 @@ async function sendProofJpegOr404(res: Response, filePath: string, rootDir: stri
   res.setHeader('Content-Length', jpeg.length);
   res.setHeader('Cache-Control', 'private, max-age=3600');
   res.end(jpeg);
+}
+
+/** Collage is pre-encoded up to 2048px; serve exact baseline JPEG bytes without MAX_EDGE=1280 downscaling. */
+async function sendRawJpegOr404(res: Response, filePath: string, rootDir: string): Promise<void> {
+  const raw = await readJailedFile(rootDir, filePath);
+  if (!raw || raw.length < 3 || raw[0] !== 0xff || raw[1] !== 0xd8) {
+    res.status(404).json({ success: false, error: 'not_found' });
+    return;
+  }
+  res.setHeader('Content-Type', 'image/jpeg');
+  res.setHeader('Content-Length', raw.length);
+  res.setHeader('Cache-Control', 'private, max-age=3600');
+  res.end(raw);
 }
 
 export function createTaskproofInternalRouter(deps: TaskproofInternalDeps = {}): Router {
@@ -421,6 +435,23 @@ export function createTaskproofInternalRouter(deps: TaskproofInternalDeps = {}):
     }
     const storedPath = lookupStoredPath(id);
     await sendProofJpegOr404(res, storedPath || '', proofDir());
+  });
+
+  router.get('/internal/taskproof/report/:task_id', async (req: Request, res: Response) => {
+    if (rejectIfInvalidSignedFileUrl(req, res)) return;
+    const taskId = typeof req.params.task_id === 'string' ? req.params.task_id : '';
+    if (!taskId || !SAFE_ID_RE.test(taskId)) {
+      res.status(404).json({ success: false, error: 'not_found' });
+      return;
+    }
+    let filePath: string;
+    try {
+      filePath = reportCollagePath(proofDir(), taskId);
+    } catch {
+      res.status(404).json({ success: false, error: 'not_found' });
+      return;
+    }
+    await sendRawJpegOr404(res, filePath, proofDir());
   });
 
   return router;
