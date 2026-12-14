@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { Server } from 'http';
 import { AddressInfo } from 'net';
 import Database from 'better-sqlite3';
@@ -515,6 +518,73 @@ describe('Task-proof Web UI API (Step 12)', () => {
       body: JSON.stringify({ image }),
     });
     expect(closed.status).toBe(404);
+  });
+
+  it('surfaces sanitized Gemini failure details in admin proof errors', async () => {
+    const image =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    db.prepare(
+      `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
+        link, reference_text, required_count, deadline, status, created_at, remind_count, engine)
+       VALUES ('t-add2', 'ADD200', 'off', 'zca-1', 'https://x', 'c', 2, 1, 'collecting', 1, 0, 'hybrid')`
+    ).run();
+
+    vi.mocked(postAdminProof).mockResolvedValueOnce({
+      status: 503,
+      json: {
+        outcome: 'discarded',
+        reason: 'image_match_failed',
+        failure: {
+          kind: 'gemini',
+          sentence: 'Key AIzaSySECRETKEY1234567890 bị từ chối (HTTP 403): API key not valid.',
+        },
+      },
+    });
+    const res = await fetch(`${baseUrl}/api/taskproof/tasks/ADD200/members/u1/proofs`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ image }),
+    });
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.success).toBe(false);
+    expect(body.reason).toBe('image_match_failed');
+    expect(body.error).toContain('API key not valid.');
+    expect(body.error).not.toContain('AIzaSySECRETKEY1234567890');
+  });
+
+  it('returns 404 cleanly when streaming a proof or sample file that cannot open', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-stream-'));
+    const previousDir = process.env.PROOF_DIR;
+    process.env.PROOF_DIR = dir;
+    try {
+      const taskDir = path.join(dir, 't-stream');
+      const unreadableSubDir = path.join(taskDir, 'sub-dir.jpg');
+      const unreadableSampleDir = path.join(taskDir, 'sample.jpg');
+      // Directories pass fs.existsSync but emit EISDIR on fs.createReadStream
+      fs.mkdirSync(unreadableSubDir, { recursive: true });
+      fs.mkdirSync(unreadableSampleDir, { recursive: true });
+      db.prepare(
+        `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
+          link, reference_text, required_count, deadline, status, created_at, remind_count,
+          engine, sample_stored_path)
+         VALUES ('t-stream', 'STR100', 'off', 'zca-1', 'https://x', 'c', 2, 1, 'collecting', 1, 0, 'hybrid', ?)`
+      ).run(unreadableSampleDir);
+      db.prepare(
+        `INSERT INTO submissions (
+           id, task_id, uid_from, display_name, image_url, stored_path, match_score, created_at, proof_origin, verdict
+         ) VALUES ('sub-dir', 't-stream', 'u1', 'An', 'https://img', ?, 1, 1, 'group', 'PASS')`
+      ).run(unreadableSubDir);
+
+      const proofRes = await fetch(`${baseUrl}/api/taskproof/tasks/STR100/proofs/sub-dir`);
+      expect(proofRes.status).toBe(404);
+      const sampleRes = await fetch(`${baseUrl}/api/taskproof/tasks/STR100/sample`);
+      expect(sampleRes.status).toBe(404);
+    } finally {
+      if (previousDir === undefined) delete process.env.PROOF_DIR;
+      else process.env.PROOF_DIR = previousDir;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
 });

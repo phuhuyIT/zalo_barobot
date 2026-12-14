@@ -189,6 +189,7 @@ function usefulProofCount(
     .prepare(
       `SELECT COUNT(*) AS n FROM submissions
        WHERE task_id = ? AND (uid_from = ? OR uid_from = ?) AND proof_origin = 'group'
+         AND (verdict IS NULL OR verdict != 'UNDO')
          AND (${parts.join(' OR ')})`
     )
     .get(taskId, uidFrom, cleanUid) as { n: number };
@@ -211,7 +212,8 @@ function hasSameUserDuplicateHash(
        WHERE task_id IN (${placeholders})
          AND (uid_from = ? OR uid_from = ?)
          AND phash IS NOT NULL
-         AND proof_origin = 'group'`
+         AND proof_origin = 'group'
+         AND (verdict IS NULL OR verdict != 'UNDO')`
     )
     .all(...taskIds, uidFrom, cleanUid) as Array<{ phash: string }>;
   return rows.some((row) => hammingDistance(hashHex, row.phash) <= 5);
@@ -342,20 +344,17 @@ export async function ingestHybridProof(
     }
     let analysis: ProofAnalysis;
     const expectedPage = expectedPageName(task);
-    const senderName = displayName.trim();
     try {
-      const sampleJpeg = await getCompressedSample(task.id, task.sample_stored_path);
-      const model = getTaskproofSetting('gemini_model', db);
-      analysis = await analyze({
-        sampleJpeg,
+      analysis = await analyzeProofForTask(
+        db,
+        task,
         proofJpeg,
-        postType: task.post_type === 'video' ? 'video' : 'image',
-        referenceText: referenceCaption(task),
-        requiredActions: required,
-        ...(expectedPage ? { expectedPageName: expectedPage } : {}),
-        ...(senderName && senderName !== uidFrom && senderName !== cleanUid ? { senderName } : {}),
-        ...(model ? { model } : {}),
-      });
+        required,
+        uidFrom,
+        cleanUid,
+        displayName,
+        analyze
+      );
     } catch (err: unknown) {
       const permanent = isPermanentGeminiError(err);
       const configErr = err instanceof GeminiConfigError;
@@ -414,22 +413,23 @@ export async function ingestHybridProof(
       return { outcome: 'discarded', reason: 'no_new_action' };
     }
 
-    const submissionId = newId();
-    const storedPath = proofJpegPath(proofDir, task.id, submissionId);
-    const saved = recordPassAtomic(db, {
-      submissionId,
+    const saved = savePassAndMaybeClose(db, deps, {
+      proofDir,
       task,
       uidFrom,
       cleanUid,
       displayName,
       imageUrl: downloaded.sourceUrl,
-      storedPath,
+      proofJpeg,
       hashHex,
       analysis,
       required,
       now: now(),
+      newId,
     });
-
+    if (saved.status === 'invalid_path') {
+      return { outcome: 'skipped', reason: 'missing_ids' };
+    }
     if (saved.status === 'duplicate_same_user') {
       claimProcessedMessage(db, zcaGroupId, msgId, now());
       return { outcome: 'skipped', reason: 'already_submitted' };
@@ -443,41 +443,18 @@ export async function ingestHybridProof(
       return { outcome: 'discarded', reason: 'no_new_action' };
     }
 
-    writeProofFile(proofDir, task.id, submissionId, proofJpeg);
     claimProcessedMessage(db, zcaGroupId, msgId, now());
-    if (saved.isCompleted) {
-      clearMissingTimer(task.id, cleanUid || uidFrom);
-      let closed = false;
-      if (saved.totalCompleted >= task.required_count) {
-        evictSampleCache(task.id);
-        clearMissingTimersForTask(task.id);
-        closed = closeTaskIfQuotaReached(db, task.id);
-        if (closed && deps.kickReport) {
-          void Promise.resolve(deps.kickReport(task.id)).catch((err: unknown) => {
-            const msg = err instanceof Error ? err.message : String(err);
-            console.warn(`[TaskProofWorker] kick báo cáo ${task.short_code} lỗi:`, msg);
-          });
-        }
-      }
-      return {
-        outcome: 'recorded',
-        taskId: task.id,
-        shortCode: task.short_code,
-        submissionId,
-        storedPath,
-        score: analysis.confidence,
-        closed,
-      };
+    if (!saved.isCompleted) {
+      scheduleMissing(db, deps, zcaGroupId, uidFrom, cleanUid, displayName, task.id);
     }
-    scheduleMissing(db, deps, zcaGroupId, uidFrom, cleanUid, displayName, task.id);
     return {
       outcome: 'recorded',
       taskId: task.id,
       shortCode: task.short_code,
-      submissionId,
-      storedPath,
+      submissionId: saved.submissionId,
+      storedPath: saved.storedPath,
       score: analysis.confidence,
-      closed: false,
+      closed: saved.closed,
     };
   }
 
@@ -603,20 +580,16 @@ export async function ingestAdminProof(
   const analyze = deps.analyzeProof ?? analyzeProofAgainstSample;
   let analysis: ProofAnalysis;
   try {
-    const sampleJpeg = await getCompressedSample(task.id, task.sample_stored_path);
-    const model = getTaskproofSetting('gemini_model', db);
-    const senderName = displayName.trim();
-    const expectedPage = expectedPageName(task);
-    analysis = await analyze({
-      sampleJpeg,
+    analysis = await analyzeProofForTask(
+      db,
+      task,
       proofJpeg,
-      postType: task.post_type === 'video' ? 'video' : 'image',
-      referenceText: referenceCaption(task),
-      requiredActions: required,
-      ...(expectedPage ? { expectedPageName: expectedPage } : {}),
-      ...(senderName && senderName !== uidFrom && senderName !== cleanUid ? { senderName } : {}),
-      ...(model ? { model } : {}),
-    });
+      required,
+      uidFrom,
+      cleanUid,
+      displayName,
+      analyze
+    );
   } catch (err: unknown) {
     const label = err instanceof Error ? err.message : 'gemini error';
     console.error('[TaskProofWorker] Gemini lỗi (admin):', label);
@@ -641,65 +614,32 @@ export async function ingestAdminProof(
     return { outcome: 'discarded', reason: 'no_new_action' };
   }
 
-  const submissionId = newId();
-  let storedPath: string;
-  try {
-    storedPath = proofJpegPath(proofDir, task.id, submissionId);
-  } catch {
-    return { outcome: 'skipped', reason: 'missing_ids' };
-  }
-  const saved = recordPassAtomic(db, {
-    submissionId,
+  const saved = savePassAndMaybeClose(db, deps, {
+    proofDir,
     task,
     uidFrom,
     cleanUid,
     displayName,
     imageUrl: 'admin-upload',
-    storedPath,
+    proofJpeg,
     hashHex,
     analysis,
     required,
     now: now(),
+    newId,
   });
-  if (saved.status === 'duplicate_same_user') {
-    return { outcome: 'skipped', reason: 'already_submitted' };
-  }
+  if (saved.status === 'invalid_path') return { outcome: 'skipped', reason: 'missing_ids' };
+  if (saved.status === 'duplicate_same_user') return { outcome: 'skipped', reason: 'already_submitted' };
   if (saved.status === 'proof_cap') return { outcome: 'discarded', reason: 'proof_cap' };
   if (saved.status === 'no_new_action') return { outcome: 'discarded', reason: 'no_new_action' };
-
-  writeProofFile(proofDir, task.id, submissionId, proofJpeg);
-  if (saved.isCompleted) {
-    clearMissingTimer(task.id, cleanUid || uidFrom);
-    let closed = false;
-    if (saved.totalCompleted >= task.required_count) {
-      evictSampleCache(task.id);
-      clearMissingTimersForTask(task.id);
-      closed = closeTaskIfQuotaReached(db, task.id);
-      if (closed && deps.kickReport) {
-        void Promise.resolve(deps.kickReport(task.id)).catch((err: unknown) => {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.warn(`[TaskProofWorker] kick báo cáo ${task.short_code} lỗi:`, msg);
-        });
-      }
-    }
-    return {
-      outcome: 'recorded',
-      taskId: task.id,
-      shortCode: task.short_code,
-      submissionId,
-      storedPath,
-      score: analysis.confidence,
-      closed,
-    };
-  }
   return {
     outcome: 'recorded',
     taskId: task.id,
     shortCode: task.short_code,
-    submissionId,
-    storedPath,
+    submissionId: saved.submissionId,
+    storedPath: saved.storedPath,
     score: analysis.confidence,
-    closed: false,
+    closed: saved.closed,
   };
 }
 
@@ -717,6 +657,112 @@ export function releaseIdleHybridState(db: Database.Database): void {
     const taskId = key.slice(0, key.lastIndexOf(':'));
     if (!open.has(taskId)) clearMissingTimerKey(key);
   }
+}
+
+async function analyzeProofForTask(
+  db: Database.Database,
+  task: HybridTaskRow,
+  proofJpeg: Buffer,
+  required: ActionType[],
+  uidFrom: string,
+  cleanUid: string,
+  displayName: string,
+  analyze: typeof analyzeProofAgainstSample
+): Promise<ProofAnalysis> {
+  const sampleJpeg = await getCompressedSample(task.id, task.sample_stored_path);
+  const model = getTaskproofSetting('gemini_model', db);
+  const senderName = displayName.trim();
+  const expectedPage = expectedPageName(task);
+  return analyze({
+    sampleJpeg,
+    proofJpeg,
+    postType: task.post_type === 'video' ? 'video' : 'image',
+    referenceText: referenceCaption(task),
+    requiredActions: required,
+    ...(expectedPage ? { expectedPageName: expectedPage } : {}),
+    ...(senderName && senderName !== uidFrom && senderName !== cleanUid ? { senderName } : {}),
+    ...(model ? { model } : {}),
+  });
+}
+
+type SavePassResult =
+  | { status: 'invalid_path' }
+  | { status: 'duplicate_same_user' }
+  | { status: 'proof_cap' }
+  | { status: 'no_new_action' }
+  | { status: 'recorded'; isCompleted: number; closed: boolean; submissionId: string; storedPath: string };
+
+function savePassAndMaybeClose(
+  db: Database.Database,
+  deps: HybridIngestDeps,
+  input: {
+    proofDir: string;
+    task: HybridTaskRow;
+    uidFrom: string;
+    cleanUid: string;
+    displayName: string;
+    imageUrl: string;
+    proofJpeg: Buffer;
+    hashHex: string;
+    analysis: ProofAnalysis;
+    required: ActionType[];
+    now: number;
+    newId: () => string;
+  }
+): SavePassResult {
+  const submissionId = input.newId();
+  let storedPath: string;
+  try {
+    storedPath = proofJpegPath(input.proofDir, input.task.id, submissionId);
+  } catch {
+    return { status: 'invalid_path' };
+  }
+  writeProofFile(input.proofDir, input.task.id, submissionId, input.proofJpeg);
+  let saved: RecordPassOutcome;
+  try {
+    saved = recordPassAtomic(db, {
+      submissionId,
+      task: input.task,
+      uidFrom: input.uidFrom,
+      cleanUid: input.cleanUid,
+      displayName: input.displayName,
+      imageUrl: input.imageUrl,
+      storedPath,
+      hashHex: input.hashHex,
+      analysis: input.analysis,
+      required: input.required,
+      now: input.now,
+    });
+  } catch (err) {
+    fs.rmSync(storedPath, { force: true });
+    throw err;
+  }
+  if (saved.status !== 'recorded') {
+    fs.rmSync(storedPath, { force: true });
+    return saved;
+  }
+  let closed = false;
+  if (saved.isCompleted) {
+    clearMissingTimer(input.task.id, input.cleanUid || input.uidFrom);
+    if (saved.totalCompleted >= input.task.required_count) {
+      evictSampleCache(input.task.id);
+      clearMissingTimersForTask(input.task.id);
+      closed = closeTaskIfQuotaReached(db, input.task.id);
+      if (closed && deps.kickReport) {
+        void Promise.resolve(deps.kickReport(input.task.id)).catch((err: unknown) => {
+          const msg = err instanceof Error ? err.message : String(err);
+          console.warn(`[TaskProofWorker] kick báo cáo ${input.task.short_code} lỗi:`, msg);
+        });
+      }
+    }
+  }
+  return {
+    status: 'recorded',
+    isCompleted: saved.isCompleted,
+    closed,
+    submissionId,
+    storedPath,
+  };
 }
 
 type RecordPassOutcome =

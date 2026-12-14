@@ -716,7 +716,13 @@ export class WorkerRuntime {
       .prepare(`SELECT zca_group_id FROM tasks WHERE id = ?`)
       .get(input.taskId) as { zca_group_id: string | null } | undefined;
     return this.enqueueIngest(
-      () => ingestAdminProof(db, input, this.proofIngestDeps(db)),
+      async () => {
+        const result = await ingestAdminProof(db, input, this.proofIngestDeps(db));
+        if (result.outcome === 'recorded' && result.closed) {
+          this.maybeStopListening();
+        }
+        return result;
+      },
       this.memberUserKey(row?.zca_group_id || '', input.uidFrom)
     );
   }

@@ -94,8 +94,37 @@ describe('official-bot task-proof internal routes (Step 1)', () => {
     expect(res.status).toBe(200);
     expect(notifyAdminJobFailure).toHaveBeenCalledWith(
       { kind: 'gemini', sentence: 'API key not valid.' },
-      expect.objectContaining({ sendMessage: expect.any(Function), getAdminChatId: expect.any(Function) })
+      { sendMessage: expect.any(Function) }
     );
+  });
+
+  it('forwards deps.getAdminChatId when explicitly injected', async () => {
+    const sendMessage = vi.fn().mockResolvedValue({ messageId: 'm1' });
+    const getAdminChatId = vi.fn(() => 'injected_admin');
+    const customApp = express();
+    customApp.use(express.json());
+    customApp.use(createTaskproofInternalRouter({ sendMessage, getAdminChatId }));
+    const customServer = await new Promise<Server>((resolve) => {
+      const s = customApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    try {
+      const addr = customServer.address() as AddressInfo;
+      const res = await fetch(`http://127.0.0.1:${addr.port}/internal/taskproof/gemini-job-alert`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-internal-key': 'test-internal-key',
+        },
+        body: JSON.stringify({ kind: 'gemini', sentence: 'Quota exceeded.' }),
+      });
+      expect(res.status).toBe(200);
+      expect(notifyAdminJobFailure).toHaveBeenCalledWith(
+        { kind: 'gemini', sentence: 'Quota exceeded.' },
+        { sendMessage, getAdminChatId }
+      );
+    } finally {
+      await new Promise<void>((resolve) => customServer.close(() => resolve()));
+    }
   });
 });
 

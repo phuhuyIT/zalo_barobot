@@ -8,6 +8,12 @@ export type KeyAcquireResult =
   | { key: string; index: number; total: number }
   | { key: null; reason: 'missing' | 'disabled' | 'cooldown'; retryAfterMs: number | null };
 
+export interface GeminiKeyRejection {
+  mask: string;
+  status: number;
+  google: string;
+}
+
 const DEFAULT_RPM_COOLDOWN_MS = 60_000;
 const DEFAULT_DAILY_COOLDOWN_MS = 60 * 60 * 1000;
 
@@ -130,6 +136,8 @@ export function parseGeminiRateLimit(
 export class GeminiKeyPool {
   private cooldownUntil = new Map<string, number>();
   private disabledKeys = new Set<string>();
+  private keyRejections = new Map<string, GeminiKeyRejection>();
+  private lastQuotaMessage = '';
   private cursor = 0;
 
   /** Trả về một key hợp lệ để kiểm tra cấu hình (không kích hoạt xoay). */
@@ -187,16 +195,41 @@ export class GeminiKeyPool {
     key: string,
     cooldownMs: number,
     now = Date.now(),
-    env: Record<string, string | undefined> = process.env
+    env: Record<string, string | undefined> = process.env,
+    googleMessage?: string
   ): void {
     this.cooldownUntil.set(key, now + Math.max(1000, cooldownMs));
+    if (googleMessage) this.lastQuotaMessage = googleMessage;
     this.advancePast(key, env);
   }
 
   /** Đánh dấu key bị lỗi xác thực/quyền (401/403) và đẩy con trỏ sang key kế tiếp. */
-  markInvalid(key: string, env: Record<string, string | undefined> = process.env): void {
+  markInvalid(
+    key: string,
+    env: Record<string, string | undefined> = process.env,
+    rejection?: { status: number; google: string }
+  ): void {
     this.disabledKeys.add(key);
+    if (rejection) {
+      this.keyRejections.set(key, {
+        mask: maskGeminiKey(key),
+        status: rejection.status,
+        google: rejection.google,
+      });
+    }
     this.advancePast(key, env);
+  }
+
+  getKeyRejections(): GeminiKeyRejection[] {
+    return [...this.keyRejections.values()];
+  }
+
+  getLastQuotaMessage(): string {
+    return this.lastQuotaMessage;
+  }
+
+  clearLastQuotaMessage(): void {
+    this.lastQuotaMessage = '';
   }
 
   private advancePast(key: string, env: Record<string, string | undefined>): void {
@@ -216,6 +249,8 @@ export class GeminiKeyPool {
   reset(): void {
     this.cooldownUntil.clear();
     this.disabledKeys.clear();
+    this.keyRejections.clear();
+    this.lastQuotaMessage = '';
     this.cursor = 0;
   }
 }

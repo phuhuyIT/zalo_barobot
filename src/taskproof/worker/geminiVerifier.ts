@@ -43,34 +43,38 @@ const sampleJpegCache = new Map<string, Buffer>();
 
 export class GeminiTransientError extends Error {
   readonly alertSentence: string;
-  constructor(message: string, alertSentence?: string) {
+  readonly alertDedupKey?: string;
+  constructor(message: string, alertSentence?: string, alertDedupKey?: string) {
     super(message);
     this.name = 'GeminiTransientError';
     this.alertSentence = alertSentence ?? message;
+    this.alertDedupKey = alertDedupKey;
   }
 }
 
 /** Thiếu key: không claim, và không ngủ retry. */
 export class GeminiConfigError extends GeminiTransientError {
-  constructor(message: string, alertSentence?: string) {
-    super(message, alertSentence);
+  constructor(message: string, alertSentence?: string, alertDedupKey?: string) {
+    super(message, alertSentence, alertDedupKey);
     this.name = 'GeminiConfigError';
   }
 }
 
 export class GeminiPermanentError extends Error {
   readonly alertSentence: string;
-  constructor(message: string, alertSentence?: string) {
+  readonly alertDedupKey?: string;
+  constructor(message: string, alertSentence?: string, alertDedupKey?: string) {
     super(message);
     this.name = 'GeminiPermanentError';
     this.alertSentence = alertSentence ?? message;
+    this.alertDedupKey = alertDedupKey;
   }
 }
 
 export class GeminiQuotaExhaustedError extends GeminiTransientError {
   readonly retryAfterMs: number;
-  constructor(message: string, retryAfterMs: number, alertSentence?: string) {
-    super(message, alertSentence);
+  constructor(message: string, retryAfterMs: number, alertSentence?: string, alertDedupKey?: string) {
+    super(message, alertSentence, alertDedupKey);
     this.name = 'GeminiQuotaExhaustedError';
     this.retryAfterMs = retryAfterMs;
   }
@@ -83,7 +87,8 @@ export function geminiFailureNotice(err: unknown): JobFailureNotice | null {
   if (!(err instanceof GeminiTransientError) && !(err instanceof GeminiPermanentError)) return null;
   const sentence = sanitizeAlertSentence(err.alertSentence || err.message);
   if (!sentence) return null;
-  return { kind: 'gemini', sentence };
+  const dedupKey = err.alertDedupKey ? sanitizeAlertSentence(err.alertDedupKey) : '';
+  return dedupKey ? { kind: 'gemini', sentence, dedupKey } : { kind: 'gemini', sentence };
 }
 
 export function isTransientGeminiError(err: unknown): err is GeminiTransientError {
@@ -315,13 +320,16 @@ function quotaAlert(retryAfterMs: number, google: string): string {
   );
 }
 
+function quotaDedupKey(google: string): string {
+  return withGoogleSentence('Mọi Gemini key đều hết hạn mức.', google);
+}
+
 async function generateJson(parts: unknown[], modelOverride?: string): Promise<unknown> {
   const configuredCount = getGeminiApiKeys().length;
   if (configuredCount === 0) throw new GeminiConfigError('GEMINI_API_KEY missing', MISSING_KEY_SENTENCE);
   const model = resolveGeminiModel(modelOverride);
 
   return withGeminiSlot(async () => {
-    const rejections: Array<{ mask: string; status: number; google: string }> = [];
     let lastQuotaGoogle = '';
     for (let keyAttempt = 0; keyAttempt < configuredCount; keyAttempt += 1) {
       const acquired = defaultGeminiKeyPool.acquireKey();
@@ -332,14 +340,16 @@ async function generateJson(parts: unknown[], modelOverride?: string): Promise<u
         if (acquired.reason === 'disabled') {
           throw new GeminiConfigError(
             'all GEMINI_API_KEY entries rejected (401/403)',
-            formatKeyRejections(rejections)
+            formatKeyRejections(defaultGeminiKeyPool.getKeyRejections())
           );
         }
         const retryAfterMs = acquired.retryAfterMs ?? 60_000;
+        const quotaGoogle = lastQuotaGoogle || defaultGeminiKeyPool.getLastQuotaMessage();
         throw new GeminiQuotaExhaustedError(
           `gemini all keys rate-limited (retry in ${Math.ceil(retryAfterMs / 1000)}s)`,
           retryAfterMs,
-          quotaAlert(retryAfterMs, lastQuotaGoogle)
+          quotaAlert(retryAfterMs, quotaGoogle),
+          quotaDedupKey(quotaGoogle)
         );
       }
 
@@ -369,7 +379,7 @@ async function generateJson(parts: unknown[], modelOverride?: string): Promise<u
         const google = googleErrorMessage(bodyText);
         if (google) lastQuotaGoogle = google;
         const { cooldownMs } = parseGeminiRateLimit(bodyText, response.headers.get('retry-after'));
-        defaultGeminiKeyPool.markRateLimited(acquired.key, cooldownMs);
+        defaultGeminiKeyPool.markRateLimited(acquired.key, cooldownMs, Date.now(), process.env, google);
         console.warn(
           `[TaskProof] Gemini key ${maskGeminiKey(acquired.key)} chạm giới hạn 429 (chờ ${Math.ceil(cooldownMs / 1000)}s), xoay sang key khác.`
         );
@@ -378,12 +388,10 @@ async function generateJson(parts: unknown[], modelOverride?: string): Promise<u
 
       if (response.status === 401 || response.status === 403) {
         const bodyText = await response.text().catch(() => '');
-        rejections.push({
-          mask: maskGeminiKey(acquired.key),
+        defaultGeminiKeyPool.markInvalid(acquired.key, process.env, {
           status: response.status,
           google: googleErrorMessage(bodyText),
         });
-        defaultGeminiKeyPool.markInvalid(acquired.key);
         console.warn(
           `[TaskProof] Gemini key ${maskGeminiKey(acquired.key)} bị từ chối (${response.status}), xoay sang key khác.`
         );
@@ -405,7 +413,9 @@ async function generateJson(parts: unknown[], modelOverride?: string): Promise<u
       const text = body.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!text) throw new GeminiTransientError('gemini empty', 'Gemini trả về rỗng.');
       try {
-        return JSON.parse(text) as unknown;
+        const parsed = JSON.parse(text) as unknown;
+        defaultGeminiKeyPool.clearLastQuotaMessage();
+        return parsed;
       } catch {
         throw new GeminiTransientError('gemini json', 'Gemini trả về JSON không đọc được.');
       }
@@ -415,14 +425,16 @@ async function generateJson(parts: unknown[], modelOverride?: string): Promise<u
     if (postLoop.key === null && postLoop.reason === 'disabled') {
       throw new GeminiConfigError(
         'all GEMINI_API_KEY entries rejected (401/403)',
-        formatKeyRejections(rejections)
+        formatKeyRejections(defaultGeminiKeyPool.getKeyRejections())
       );
     }
     const retryAfterMs = postLoop.key === null ? (postLoop.retryAfterMs ?? 60_000) : 60_000;
+    const quotaGoogle = lastQuotaGoogle || defaultGeminiKeyPool.getLastQuotaMessage();
     throw new GeminiQuotaExhaustedError(
       `gemini all keys rate-limited (retry in ${Math.ceil(retryAfterMs / 1000)}s)`,
       retryAfterMs,
-      quotaAlert(retryAfterMs, lastQuotaGoogle)
+      quotaAlert(retryAfterMs, quotaGoogle),
+      quotaDedupKey(quotaGoogle)
     );
   });
 }

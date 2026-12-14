@@ -127,7 +127,7 @@ export function undoCollectedProof(
     if (spent) {
       const storedPath = fresh?.stored_path ?? submission.stored_path;
       db.prepare(
-        `UPDATE submissions SET verdict = 'UNDO', stored_path = NULL WHERE id = ? AND task_id = ?`
+        `UPDATE submissions SET verdict = 'UNDO', stored_path = NULL, phash = NULL WHERE id = ? AND task_id = ?`
       ).run(submissionId, taskId);
       releaseProofFile(task.id, storedPath);
     }
@@ -222,85 +222,4 @@ function recomputeMemberProgress(db: Database.Database, task: TaskRow, uidFrom: 
   for (const target of targets) {
     update.run(liked, commented, shared, done, done, now, now, task.id, target.uid_from);
   }
-}
-
-function loadOpenTask(db: Database.Database, taskId: string): TaskRow | UndoProofResult {
-  const task = db
-    .prepare(`SELECT id, status, required_actions FROM tasks WHERE id = ?`)
-    .get(taskId) as TaskRow | undefined;
-  if (!task) return { ok: false, status: 404, error: 'Không tìm thấy việc.' };
-  if (task.status !== 'collecting' && task.status !== 'overdue') {
-    return { ok: false, status: 409, error: 'Chỉ hoàn tác khi việc đang mở. Ảnh đã xóa sau khi đóng.' };
-  }
-  return task;
-}
-
-/**
- * Hoàn tác lần tín dụng tiếp theo của một hành động.
- * Nút còn lại chừng nào hành động vẫn đang tính là đã làm.
- */
-export function undoMemberAction(
-  db: Database.Database,
-  taskId: string,
-  uid: string,
-  action: UndoProofAction
-): UndoProofResult {
-  if (action === 'drop') {
-    return { ok: false, status: 400, error: 'Hành động không hợp lệ.' };
-  }
-  const task = loadOpenTask(db, taskId);
-  if (!('id' in task)) return task;
-  const mine = countedProofsFor(db, taskId, uid);
-  if (action === 'submit') {
-    const next = mine[0];
-    if (!next) return { ok: false, status: 409, error: 'Không còn ảnh đang tính.' };
-    return undoCollectedProof(db, taskId, next.id, 'submit');
-  }
-  const flagged = mine.find((row) =>
-    action === 'like' ? row.detected_like === 1 : action === 'cmt' ? row.detected_cmt === 1 : row.detected_share === 1
-  );
-  if (flagged) return undoCollectedProof(db, taskId, flagged.id, action);
-
-  const clean = personKey(uid);
-  const rows = db
-    .prepare(
-      `SELECT uid_from, has_liked, has_commented, has_shared
-       FROM task_member_progress WHERE task_id = ?`
-    )
-    .all(taskId) as Array<{
-    uid_from: string;
-    has_liked: number;
-    has_commented: number;
-    has_shared: number;
-  }>;
-  const stillDone = rows.filter((row) => {
-    if (personKey(row.uid_from) !== clean) return false;
-    if (action === 'like') return row.has_liked === 1;
-    if (action === 'cmt') return row.has_commented === 1;
-    return row.has_shared === 1;
-  });
-  if (stillDone.length === 0) {
-    return { ok: false, status: 409, error: 'Hành động này đã là chưa làm.' };
-  }
-  const now = Date.now();
-  const required = requiredActions(task.required_actions);
-  for (const row of stillDone) {
-    const liked = action === 'like' ? 0 : row.has_liked;
-    const commented = action === 'cmt' ? 0 : row.has_commented;
-    const shared = action === 'share' ? 0 : row.has_shared;
-    const done =
-      liked >= (required.includes('like') ? 1 : 0) &&
-      commented >= (required.includes('cmt') ? 1 : 0) &&
-      shared >= (required.includes('share') ? 1 : 0)
-        ? 1
-        : 0;
-    db.prepare(
-      `UPDATE task_member_progress
-       SET has_liked = ?, has_commented = ?, has_shared = ?, is_completed = ?,
-           completed_at = CASE WHEN ? = 1 THEN completed_at ELSE NULL END,
-           updated_at = ?
-       WHERE task_id = ? AND uid_from = ?`
-    ).run(liked, commented, shared, done, done, now, taskId, row.uid_from);
-  }
-  return { ok: true };
 }

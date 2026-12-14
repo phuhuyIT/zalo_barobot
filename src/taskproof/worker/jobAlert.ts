@@ -12,15 +12,23 @@ import {
 import { postGeminiJobAlert } from './callbacks';
 
 export async function dispatchJobFailureAlert(notice: JobFailureNotice): Promise<void> {
+  const dedupKey = notice.dedupKey ? sanitizeAlertSentence(notice.dedupKey) : '';
   const safe: JobFailureNotice = {
     kind: notice.kind,
     sentence: sanitizeAlertSentence(notice.sentence),
+    ...(dedupKey ? { dedupKey } : {}),
   };
   if (!safe.sentence) return;
   if (!claimJobFailure(safe)) return;
   try {
-    const { status } = await postGeminiJobAlert(safe);
-    if (status >= 400) throw new Error(`HTTP ${status}`);
+    const { status, json } = await postGeminiJobAlert({
+      kind: safe.kind,
+      sentence: safe.sentence,
+    });
+    if (status >= 400 || json.sent !== true) {
+      const reason = typeof json.reason === 'string' && json.reason ? json.reason : `HTTP ${status}`;
+      throw new Error(reason);
+    }
   } catch (err: unknown) {
     releaseJobFailureClaim(safe);
     const msg = err instanceof Error ? err.message : String(err);

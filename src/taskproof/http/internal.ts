@@ -167,7 +167,13 @@ export function createTaskproofInternalRouter(deps: TaskproofInternalDeps = {}):
       res.status(400).json({ success: false, error: 'kind and sentence are required' });
       return;
     }
-    const result = await notifyAdminJobFailure({ kind, sentence }, { sendMessage, getAdminChatId });
+    const result = await notifyAdminJobFailure(
+      { kind, sentence },
+      {
+        sendMessage,
+        ...(deps.getAdminChatId ? { getAdminChatId: deps.getAdminChatId } : {}),
+      }
+    );
     res.json({ success: true, ...result });
   });
 

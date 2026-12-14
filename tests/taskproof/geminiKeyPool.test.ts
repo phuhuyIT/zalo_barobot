@@ -12,6 +12,7 @@ import {
   GeminiConfigError,
   GeminiQuotaExhaustedError,
   geminiApiKey,
+  geminiFailureNotice,
   isTransientGeminiError,
 } from '../../src/taskproof/worker/geminiVerifier';
 
@@ -221,7 +222,58 @@ describe('Gemini API key rotation', () => {
       await analyzeSamplePost(Buffer.from('fake-jpeg'));
     } catch (err) {
       expect(err).toBeInstanceOf(GeminiConfigError);
+      expect((err as GeminiConfigError).alertSentence).toContain(
+        'Key AIza...7890 bị từ chối (HTTP 403): API key not valid. Please pass a valid API key.'
+      );
       expect((err as GeminiConfigError).alertSentence).not.toContain('AIzaSySECRETKEY1234567890');
+    }
+  });
+
+  it('keeps a stable dedupKey across ticking 429 cooldowns', async () => {
+    process.env.GEMINI_API_KEY = 'AIzaRateKey1111';
+    delete process.env.GEMINI_API_KEYS;
+    _resetGeminiKeyPoolForTests();
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-13T10:00:00Z'));
+
+    try {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(
+            JSON.stringify({
+              error: {
+                message: 'Quota exceeded for metric.',
+                details: [{ '@type': 'type.googleapis.com/google.rpc.RetryInfo', retryDelay: '3600s' }],
+              },
+            }),
+            { status: 429 }
+          )
+        )
+      );
+
+      let firstErr: unknown;
+      try {
+        await analyzeSamplePost(Buffer.from('fake-jpeg'));
+      } catch (err) {
+        firstErr = err;
+      }
+      vi.advanceTimersByTime(5_000);
+      let secondErr: unknown;
+      try {
+        await analyzeSamplePost(Buffer.from('fake-jpeg'));
+      } catch (err) {
+        secondErr = err;
+      }
+
+      const firstNotice = geminiFailureNotice(firstErr);
+      const secondNotice = geminiFailureNotice(secondErr);
+      expect(firstNotice?.sentence).toContain('3600s');
+      expect(secondNotice?.sentence).toContain('3595s');
+      expect(firstNotice?.dedupKey).toBe('Mọi Gemini key đều hết hạn mức. Quota exceeded for metric.');
+      expect(secondNotice?.dedupKey).toBe(firstNotice?.dedupKey);
+    } finally {
+      vi.useRealTimers();
     }
   });
 

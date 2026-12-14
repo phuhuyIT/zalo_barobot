@@ -5,7 +5,7 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import { initTables } from '../../src/store';
 import { initTaskproofTables } from '../../src/taskproof/records/store';
-import { undoCollectedProof, undoMemberAction } from '../../src/taskproof/records/undoProof';
+import { undoCollectedProof } from '../../src/taskproof/records/undoProof';
 import { getTaskProgressDetail } from '../../src/taskproof/records/taskProgress';
 import { countDistinctSubmitters } from '../../src/taskproof/records/lifecycle';
 
@@ -164,7 +164,7 @@ describe('undo a collected proof action', () => {
     insert.run('shot-a', 1);
     insert.run('shot-b', 2);
 
-    expect(undoMemberAction(db, 't1', 'u1_0', 'like').ok).toBe(true);
+    expect(undoCollectedProof(db, 't1', 'shot-b', 'like').ok).toBe(true);
     const afterFirst = db
       .prepare(`SELECT has_liked, has_commented, is_completed FROM task_member_progress WHERE uid_from = 'u1_0'`)
       .get() as { has_liked: number; has_commented: number; is_completed: number };
@@ -177,7 +177,7 @@ describe('undo a collected proof action', () => {
       { id: 'shot-a', detected_like: 1 },
     ]);
 
-    expect(undoMemberAction(db, 't1', 'u1_0', 'like').ok).toBe(true);
+    expect(undoCollectedProof(db, 't1', 'shot-a', 'like').ok).toBe(true);
     const afterSecond = db
       .prepare(`SELECT has_liked, has_commented, is_completed FROM task_member_progress WHERE uid_from = 'u1_0'`)
       .get() as { has_liked: number; has_commented: number; is_completed: number };
@@ -186,7 +186,6 @@ describe('undo a collected proof action', () => {
     const member = detail?.members.find((row) => row.display_name === 'An');
     expect(member?.done_actions).toEqual(['cmt']);
     expect(member?.proofs.filter((proof) => proof.detected_cmt)).toHaveLength(2);
-    expect(undoMemberAction(db, 't1', 'u1_0', 'drop').ok).toBe(false);
     db.close();
   });
 

@@ -224,7 +224,14 @@ export function writeProofFile(
 ): string {
   const storedPath = proofJpegPath(proofDir, taskId, submissionId);
   fs.mkdirSync(path.dirname(storedPath), { recursive: true });
-  fs.writeFileSync(storedPath, buf);
+  const tmp = `${storedPath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, storedPath);
+  } catch (error) {
+    fs.rmSync(tmp, { force: true });
+    throw error;
+  }
   return storedPath;
 }
 

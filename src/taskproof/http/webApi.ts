@@ -33,10 +33,11 @@ import {
 } from '../records/settings';
 import { listRecentTasks } from '../records/tasks';
 import { getTaskProgressDetail } from '../records/taskProgress';
-import { undoCollectedProof, undoMemberAction, UndoProofAction } from '../records/undoProof';
+import { undoCollectedProof, UndoProofAction } from '../records/undoProof';
 import { getTaskByExactShortCode } from '../commands/shortCode';
 import { kickTaskCompletionReport } from '../records/report';
 import { SIFT_FALLBACK_NOTE } from '../engineMode';
+import { sanitizeAlertSentence } from '../geminiAlertText';
 import {
   postAdminProof,
   postEnsureListening,
@@ -75,6 +76,22 @@ function openTaskByCode(rawCode: string): { id: string } | null {
 function handleRouteError(res: Response, error: unknown, statusCode = 500): void {
   const message = error instanceof Error ? error.message : String(error);
   res.status(statusCode).json({ success: false, error: message });
+}
+
+function streamJpegFile(res: Response, filePath: string): void {
+  const stream = fs.createReadStream(filePath);
+  stream.on('open', () => {
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.setHeader('Cache-Control', 'private, no-store');
+    stream.pipe(res);
+  });
+  stream.on('error', () => {
+    if (!res.headersSent) {
+      res.status(404).json({ success: false, error: 'not_found' });
+    } else {
+      res.destroy();
+    }
+  });
 }
 
 function parseExcludeUids(raw: unknown): string[] {
@@ -251,9 +268,7 @@ taskproofWebRouter.get(
         res.status(404).json({ success: false, error: 'not_found' });
         return;
       }
-      res.setHeader('Content-Type', 'image/jpeg');
-      res.setHeader('Cache-Control', 'private, no-store');
-      fs.createReadStream(resolved).pipe(res);
+      streamJpegFile(res, resolved);
     } catch (error: unknown) {
       handleRouteError(res, error);
     }
@@ -289,35 +304,6 @@ taskproofWebRouter.post(
   }
 );
 
-taskproofWebRouter.post(
-  '/api/taskproof/tasks/:shortCode/members/:uid/undo',
-  (req: Request, res: Response) => {
-    try {
-      const code = String(req.params.shortCode || '');
-      const uid = decodeURIComponent(String(req.params.uid || ''));
-      const action = String((req.body || {}).action || '') as UndoProofAction;
-      if (!UNDO_ACTIONS.has(action)) {
-        res.status(400).json({ success: false, error: 'Hành động không hợp lệ.' });
-        return;
-      }
-      const task = getTaskByExactShortCode(getDatabase(), code);
-      if (!task) {
-        res.status(404).json({ success: false, error: 'Không tìm thấy việc.' });
-        return;
-      }
-      const result = undoMemberAction(getDatabase(), task.id, uid, action);
-      if (!result.ok) {
-        res.status(result.status).json({ success: false, error: result.error });
-        return;
-      }
-      const detail = getTaskProgressDetail(task.id);
-      res.json({ success: true, ...detail });
-    } catch (error: unknown) {
-      handleRouteError(res, error);
-    }
-  }
-);
-
 taskproofWebRouter.get('/api/taskproof/tasks/:shortCode/sample', (req: Request, res: Response) => {
   try {
     const task = openTaskByCode(String(req.params.shortCode || ''));
@@ -333,9 +319,7 @@ taskproofWebRouter.get('/api/taskproof/tasks/:shortCode/sample', (req: Request, 
       res.status(404).json({ success: false, error: 'not_found' });
       return;
     }
-    res.setHeader('Content-Type', 'image/jpeg');
-    res.setHeader('Cache-Control', 'private, no-store');
-    fs.createReadStream(filePath).pipe(res);
+    streamJpegFile(res, filePath);
   } catch (error: unknown) {
     handleRouteError(res, error);
   }
@@ -445,10 +429,18 @@ taskproofWebRouter.post(
       const reason = typeof posted.json.reason === 'string' ? posted.json.reason : '';
       if (outcome !== 'recorded') {
         const status = posted.status >= 400 ? posted.status : 409;
+        const failureObj =
+          posted.json.failure && typeof posted.json.failure === 'object'
+            ? (posted.json.failure as { sentence?: unknown })
+            : null;
+        const detailSentence =
+          reason === 'image_match_failed' && typeof failureObj?.sentence === 'string'
+            ? sanitizeAlertSentence(failureObj.sentence)
+            : '';
         res.status(status).json({
           success: false,
           reason,
-          error: ADMIN_PROOF_ERROR[reason] || 'Không thêm được ảnh.',
+          error: detailSentence || ADMIN_PROOF_ERROR[reason] || 'Không thêm được ảnh.',
         });
         return;
       }

@@ -1,4 +1,8 @@
 import { describe, it, expect, vi } from 'vitest';
+import Database from 'better-sqlite3';
+import * as configModule from '../../src/config';
+import * as storeModule from '../../src/store';
+import { initTaskproofTables } from '../../src/taskproof/records/store';
 import {
   formatWorkerDownMessage,
   notifyAdminJobFailure,
@@ -62,5 +66,30 @@ describe('notifyAdminJobFailure', () => {
     expect(sendMessage.mock.calls[0][0]).toBe('admin_chat_1');
     expect(sendMessage.mock.calls[0][1]).toContain('API key not valid.');
     expect(sendMessage.mock.calls[0][1]).not.toContain(raw);
+  });
+
+  it('falls back to config admin recipient when admin_official_chat_id is empty', async () => {
+    const db = new Database(':memory:');
+    storeModule.initTables(db);
+    storeModule.setDatabase(db);
+    initTaskproofTables(db);
+    configModule.setConfig({
+      squads: {},
+      recipients: { admin: 'fallback_admin_chat' },
+      schedules: [],
+      reminders: [],
+    });
+    const sendMessage = vi.fn().mockResolvedValue({ messageId: 'm2' });
+    try {
+      const result = await notifyAdminJobFailure(
+        { kind: 'gemini', sentence: 'Quota exceeded.' },
+        { sendMessage }
+      );
+      expect(result.sent).toBe(true);
+      expect(sendMessage).toHaveBeenCalledWith('fallback_admin_chat', expect.stringContaining('Quota exceeded.'));
+    } finally {
+      storeModule.setDatabase(null);
+      db.close();
+    }
   });
 });

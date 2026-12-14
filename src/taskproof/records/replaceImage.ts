@@ -4,6 +4,7 @@
  * File chỉ ghi trong PROOF_DIR/<taskId>/.
  */
 
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
@@ -59,7 +60,10 @@ export async function replaceTaskSampleImage(
     return { ok: false, status: 400, error: 'Mã việc không hợp lệ.' };
   }
   writeJpegAtomic(dest, jpeg);
-  db.prepare(`UPDATE tasks SET sample_stored_path = ? WHERE id = ?`).run(dest, task.task.id);
+  db.prepare(`UPDATE tasks SET sample_stored_path = ?, sample_meta = NULL WHERE id = ?`).run(
+    dest,
+    task.task.id
+  );
   db.prepare(
     `UPDATE submissions SET stored_path = ? WHERE task_id = ? AND proof_origin = 'sample'`
   ).run(dest, task.task.id);
@@ -98,7 +102,7 @@ export async function replaceSubmissionImage(
     }
   }
   writeJpegAtomic(dest, jpeg);
-  let hash: string | null = null;
+  let hash: string | null;
   try {
     hash = await computeDHashOnly(jpeg);
   } catch {
@@ -152,7 +156,7 @@ async function toStoredJpeg(image: Buffer): Promise<Buffer | null> {
 
 function writeJpegAtomic(dest: string, jpeg: Buffer): void {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
-  const tmp = `${dest}.${process.pid}.tmp`;
+  const tmp = `${dest}.${process.pid}.${crypto.randomUUID()}.tmp`;
   try {
     fs.writeFileSync(tmp, jpeg);
     fs.renameSync(tmp, dest);

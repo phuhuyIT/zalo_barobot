@@ -69,7 +69,10 @@ describe('replace task images from the dashboard', () => {
     const oldSample = path.join(proofDir, 'task-1', 'old-sample.jpg');
     fs.mkdirSync(path.dirname(oldSample), { recursive: true });
     fs.writeFileSync(oldSample, Buffer.from('old'));
-    db.prepare(`UPDATE tasks SET sample_stored_path = ? WHERE id = 'task-1'`).run(oldSample);
+    db.prepare(`UPDATE tasks SET sample_stored_path = ?, sample_meta = ? WHERE id = 'task-1'`).run(
+      oldSample,
+      JSON.stringify({ page_name: 'Old Page', caption_excerpt: 'Old caption', is_video_post: false })
+    );
     db.prepare(
       `INSERT INTO submissions (
          id, task_id, uid_from, display_name, image_url, stored_path, match_score, created_at, proof_origin
@@ -78,10 +81,12 @@ describe('replace task images from the dashboard', () => {
 
     const replaced = await replaceTaskSampleImage(db, 'task-1', PNG);
     expect(replaced).toEqual({ ok: true });
-    const task = db.prepare(`SELECT sample_stored_path FROM tasks WHERE id = 'task-1'`).get() as {
+    const task = db.prepare(`SELECT sample_stored_path, sample_meta FROM tasks WHERE id = 'task-1'`).get() as {
       sample_stored_path: string;
+      sample_meta: string | null;
     };
     expect(task.sample_stored_path).toBe(path.join(proofDir, 'task-1', 'sample.jpg'));
+    expect(task.sample_meta).toBeNull();
     expect(sniffImageKind(fs.readFileSync(task.sample_stored_path))).toBe('jpeg');
     const sampleRow = db.prepare(`SELECT stored_path FROM submissions WHERE id = 'sample-row'`).get() as {
       stored_path: string;

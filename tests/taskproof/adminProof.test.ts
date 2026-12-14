@@ -6,9 +6,11 @@ import Database from 'better-sqlite3';
 import { configureSqliteConnection, initTables } from '../../src/store';
 import { initTaskproofTables } from '../../src/taskproof/records/store';
 import { setTaskproofSetting } from '../../src/taskproof/records/settings';
+import { undoCollectedProof } from '../../src/taskproof/records/undoProof';
 import { ingestAdminProof } from '../../src/taskproof/worker/hybridIngest';
 import { ProofAnalysis } from '../../src/taskproof/worker/geminiVerifier';
 import { WorkerRuntime } from '../../src/taskproof/worker/runtime';
+import { saveSession } from '../../src/taskproof/worker/session';
 import { ZcaLoginPort } from '../../src/taskproof/worker/zcaAdapter';
 
 const PNG = Buffer.from(
@@ -246,6 +248,117 @@ describe('admin proof upload', () => {
     expect((db.prepare(`SELECT image_url FROM submissions WHERE proof_origin = 'group'`).get() as { image_url: string }).image_url).toBe(
       'admin-upload'
     );
+    db.close();
+  });
+
+  it('allows re-submitting the same pixels after the earlier proof is undone', async () => {
+    const db = openDb();
+    const dir = proofDir();
+    seedTask(db, dir, { actions: '["like","cmt"]' });
+    const analyze = vi.fn(async () => likeAnalysis());
+    let seq = 0;
+    const deps = {
+      proofDir: dir,
+      newId: () => `sub-${++seq}`,
+      analyzeProof: analyze,
+      now: () => 500,
+    };
+
+    const first = await ingestAdminProof(db, { taskId: 'task-1', uidFrom: 'u1', image: PNG }, deps);
+    expect(first).toMatchObject({ outcome: 'recorded', submissionId: 'sub-1' });
+
+    const dropped = undoCollectedProof(db, 'task-1', 'sub-1', 'drop');
+    expect(dropped).toEqual({ ok: true });
+
+    const retry = await ingestAdminProof(db, { taskId: 'task-1', uidFrom: 'u1', image: PNG }, deps);
+    expect(retry).toMatchObject({ outcome: 'recorded', submissionId: 'sub-2' });
+    expect(analyze).toHaveBeenCalledTimes(2);
+    db.close();
+  });
+
+  it('stops listening when an admin proof closes the last open linked task', async () => {
+    const db = openDb();
+    const dir = proofDir();
+    const sessionPath = path.join(dir, 'zca-session.json');
+    saveSession({ cookie: [], imei: 'i', userAgent: 'ua' }, sessionPath);
+    seedTask(db, dir, { required: 1 });
+    const logout = vi.fn();
+    const stopMessageLoop = vi.fn();
+    const runtime = new WorkerRuntime({
+      db,
+      loginPort: {
+        login: async () => undefined,
+        loginQR: async () => ({ cookie: [], imei: 'i', userAgent: 'ua' }),
+        getOwnId: () => 'own-zca',
+        logout,
+        stopMessageLoop,
+        startMessageLoop: () => undefined,
+      },
+      analyzeProof: async () => likeAnalysis(),
+      getProofDir: () => dir,
+      getSessionFilePath: () => sessionPath,
+      now: () => 800,
+      scheduleInterval: () => () => undefined,
+    });
+
+    await runtime.ensureListening('task-1');
+    expect(runtime.status().listening).toBe(true);
+
+    const result = await runtime.submitAdminProof({
+      taskId: 'task-1',
+      uidFrom: 'u1',
+      displayName: 'Lan',
+      image: PNG,
+    });
+    expect(result).toMatchObject({ outcome: 'recorded', closed: true });
+    expect(logout).toHaveBeenCalledOnce();
+    expect(stopMessageLoop).toHaveBeenCalledOnce();
+    expect(runtime.status().listening).toBe(false);
+    db.close();
+  });
+
+  it('leaves no orphan proof jpeg on disk when recordPassAtomic rejects a concurrent race', async () => {
+    const db = openDb();
+    const dir = proofDir();
+    seedTask(db, dir, { actions: '["like","cmt"]' });
+    const analyzeProgressRace = vi.fn(async () => {
+      // Simulate a concurrent write crediting "like" while Gemini was in flight.
+      db.prepare(
+        `INSERT INTO task_member_progress (
+           task_id, uid_from, display_name, has_liked, has_commented, has_shared, is_completed, updated_at
+         ) VALUES ('task-1', 'u1', 'Lan', 1, 0, 0, 0, 100)`
+      ).run();
+      return likeAnalysis();
+    });
+
+    const result = await ingestAdminProof(
+      db,
+      { taskId: 'task-1', uidFrom: 'u1', image: PNG },
+      { proofDir: dir, newId: () => 'orphan-check', analyzeProof: analyzeProgressRace }
+    );
+    expect(result).toEqual({ outcome: 'discarded', reason: 'no_new_action' });
+    expect(fs.existsSync(path.join(dir, 'task-1', 'orphan-check.jpg'))).toBe(false);
+    expect((db.prepare(`SELECT COUNT(*) AS n FROM submissions WHERE proof_origin = 'group'`).get() as { n: number }).n).toBe(0);
+    db.close();
+  });
+
+  it('leaves no DB submission row when writing the proof file to disk fails', async () => {
+    const db = openDb();
+    const sampleDir = proofDir();
+    seedTask(db, sampleDir, { actions: '["like"]' });
+    const fileAsProofDir = path.join(proofDir(), 'not-a-dir');
+    fs.writeFileSync(fileAsProofDir, 'blocker');
+
+    await expect(
+      ingestAdminProof(
+        db,
+        { taskId: 'task-1', uidFrom: 'u1', image: PNG },
+        { proofDir: fileAsProofDir, newId: () => 'sub-fail', analyzeProof: async () => likeAnalysis() }
+      )
+    ).rejects.toThrow();
+
+    expect((db.prepare(`SELECT COUNT(*) AS n FROM submissions WHERE proof_origin = 'group'`).get() as { n: number }).n).toBe(0);
+    expect((db.prepare(`SELECT COUNT(*) AS n FROM task_member_progress`).get() as { n: number }).n).toBe(0);
     db.close();
   });
 });

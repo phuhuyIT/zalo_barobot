@@ -11,6 +11,7 @@ export type JobFailureKind = 'gemini' | 'download';
 export interface JobFailureNotice {
   kind: JobFailureKind;
   sentence: string;
+  dedupKey?: string;
 }
 
 export const DOWNLOAD_FAILURE_NOTICE: JobFailureNotice = {
@@ -20,10 +21,19 @@ export const DOWNLOAD_FAILURE_NOTICE: JobFailureNotice = {
 
 const API_KEY_RE = /AIza[0-9A-Za-z_-]{8,}/g;
 
+function stripControlChars(text: string): string {
+  let out = '';
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    const isControl = code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d;
+    out += isControl ? ' ' : text[i];
+  }
+  return out;
+}
+
 /** Bỏ ký tự điều khiển và mọi Gemini API key còn sót trong câu. */
 export function sanitizeAlertSentence(sentence: string): string {
-  const cleaned = sentence
-    .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, ' ')
+  const cleaned = stripControlChars(sentence)
     .replace(/[^\S\n]+/g, ' ')
     .replace(/ *\n */g, '\n')
     .trim();
@@ -38,7 +48,7 @@ function maskKeptTail(key: string): string {
 /** Lấy error.message của Gemini. Body không phải JSON ngắn thì bỏ. */
 export function googleErrorMessage(bodyText: string): string {
   const sliced = bodyText.slice(0, 2000);
-  let message = '';
+  let message: string;
   try {
     const parsed = JSON.parse(sliced) as { error?: { message?: string } };
     message = typeof parsed.error?.message === 'string' ? parsed.error.message : '';
@@ -107,29 +117,35 @@ export function decideLiveJobAlert(input: {
   };
 }
 
-let lastSent: JobFailureNotice | null = null;
+let lastSent: Partial<Record<JobFailureKind, string>> = {};
 
-export function resetJobAlertMemory(): void {
-  lastSent = null;
+function noticeDedupKey(notice: JobFailureNotice): string {
+  return notice.dedupKey || notice.sentence;
 }
 
-/** true khi câu này chưa được gửi. Cùng kind + cùng câu thì im. */
+export function resetJobAlertMemory(): void {
+  lastSent = {};
+}
+
+/** true khi câu này chưa được gửi. Cùng kind + cùng khóa lỗi thì im. */
 export function claimJobFailure(notice: JobFailureNotice): boolean {
-  if (lastSent && lastSent.kind === notice.kind && lastSent.sentence === notice.sentence) {
+  const key = noticeDedupKey(notice);
+  if (lastSent[notice.kind] === key) {
     return false;
   }
-  lastSent = { kind: notice.kind, sentence: notice.sentence };
+  lastSent[notice.kind] = key;
   return true;
 }
 
 /** Gửi Zalo thất bại thì cho phép lần sau gửi lại đúng câu đó. */
 export function releaseJobFailureClaim(notice: JobFailureNotice): void {
-  if (lastSent && lastSent.kind === notice.kind && lastSent.sentence === notice.sentence) {
-    lastSent = null;
+  const key = noticeDedupKey(notice);
+  if (lastSent[notice.kind] === key) {
+    delete lastSent[notice.kind];
   }
 }
 
 /** Một lần gọi Gemini hoặc tải ảnh thành công mở lại đúng loại lỗi đó. */
 export function noteJobRecovered(kind: JobFailureKind): void {
-  if (lastSent?.kind === kind) lastSent = null;
+  delete lastSent[kind];
 }
