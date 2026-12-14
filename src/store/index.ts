@@ -324,6 +324,16 @@ export function appendSendHistory(
 /**
  * Lấy danh sách lịch sử gửi gần nhất (mặc định 50 bản ghi).
  */
+interface SendHistoryRow {
+  id: number;
+  timestamp: string;
+  schedule_key: string;
+  chat_id: string;
+  result: string;
+  error: string | null;
+  old_message_deleted: number;
+}
+
 export function getRecentSendHistory(
   limit: number = 50,
   database?: Database.Database
@@ -336,7 +346,7 @@ export function getRecentSendHistory(
        ORDER BY id DESC
        LIMIT ?`
     )
-    .all(limit) as any[];
+    .all(limit) as SendHistoryRow[];
 
   return rows.map((r) => ({
     id: r.id,

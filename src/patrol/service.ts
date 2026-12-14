@@ -824,8 +824,9 @@ export async function handlePatrolCommand(
     try {
       const errorMsg = `⚠️ ${parseResult.error}`;
       await zalo.sendMessage(chatId, errorMsg);
-    } catch (err: any) {
-      console.error(`[Patrol] Không thể gửi phản hồi lỗi cú pháp:`, err.message);
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      console.error(`[Patrol] Không thể gửi phản hồi lỗi cú pháp:`, errMsg);
     }
 
     return {
@@ -1027,8 +1028,9 @@ export async function handlePatrolCommand(
           `\n\n` +
           `⏳ Đang chờ ${pendingNames} nộp lịch để tổng hợp và gửi báo cáo cho Trung đội trưởng.`;
         await zalo.sendMessage(chatId, confirmMsg);
-      } catch (confirmErr: any) {
-        console.error('[Patrol] Lỗi gửi xác nhận chờ cho người nộp:', confirmErr.message);
+      } catch (confirmErr: unknown) {
+        const msg = confirmErr instanceof Error ? confirmErr.message : String(confirmErr);
+        console.error('[Patrol] Lỗi gửi xác nhận chờ cho người nộp:', msg);
       }
     }
 
@@ -1071,8 +1073,9 @@ export async function handlePatrolCommand(
           try {
             await zalo.deleteMessage(platoonLeaderId, oldSummaryMessageId);
             console.log(`[Patrol] Đã xóa tin nhắn tổng hợp cũ: ${oldSummaryMessageId}`);
-          } catch (delErr: any) {
-            console.warn('[Patrol] Không thể xóa tin nhắn cũ (tiếp tục gửi mới):', delErr.message);
+          } catch (delErr: unknown) {
+            const msg = delErr instanceof Error ? delErr.message : String(delErr);
+            console.warn('[Patrol] Không thể xóa tin nhắn cũ (tiếp tục gửi mới):', msg);
           }
         }
 
@@ -1090,13 +1093,14 @@ export async function handlePatrolCommand(
           },
           options?.database
         );
-      } catch (sendErr: any) {
-        console.error(`[Patrol] Lỗi gửi tới Trung đội trưởng:`, sendErr.message);
+      } catch (sendErr: unknown) {
+        const msg = sendErr instanceof Error ? sendErr.message : String(sendErr);
+        console.error(`[Patrol] Lỗi gửi tới Trung đội trưởng:`, msg);
         return {
           handled: true,
           success: false,
           siteKey: matchedSite.siteKey,
-          error: `Gửi lịch tới Trung đội trưởng thất bại: ${sendErr.message}`,
+          error: `Gửi lịch tới Trung đội trưởng thất bại: ${msg}`,
         };
       }
     } else {
@@ -1119,8 +1123,9 @@ export async function handlePatrolCommand(
           ? `📋 Đã tổng hợp lịch tuần tra các địa bàn và gửi báo cáo cho Trung đội trưởng.`
           : `(Báo cáo tổng hợp hôm nay đã được gửi trước đó).`);
       await zalo.sendMessage(chatId, confirmMsg);
-    } catch (confirmErr: any) {
-      console.error('[Patrol] Lỗi gửi xác nhận cho người nộp:', confirmErr.message);
+    } catch (confirmErr: unknown) {
+      const msg = confirmErr instanceof Error ? confirmErr.message : String(confirmErr);
+      console.error('[Patrol] Lỗi gửi xác nhận cho người nộp:', msg);
     }
   }
 

@@ -89,18 +89,6 @@ function inboundImage(overrides: Partial<ZcaInboundMessage> = {}): ZcaInboundMes
   };
 }
 
-function groupText(text: string) {
-  const inbound = extractWebhookInbound({
-    message: {
-      text,
-      chat: { id: 'off_group', chat_type: 'GROUP' },
-      from: { id: 'manager_1' },
-    },
-  });
-  if (!inbound) throw new Error('expected inbound');
-  return inbound;
-}
-
 const ADMIN = 'admin_dm';
 
 function adminText(text: string) {

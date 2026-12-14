@@ -150,8 +150,9 @@ async function runDueJobsOnce(now: Date): Promise<{
       try {
         await sendSchedule(s.key, { isAutomated: true });
         schedulesRun.push(s.key);
-      } catch (err: any) {
-        console.error(`[Scheduler] ❌ Lỗi gửi schedule '${s.key}':`, err.message);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error(`[Scheduler] ❌ Lỗi gửi schedule '${s.key}':`, msg);
       }
     }
   }
@@ -196,8 +197,9 @@ async function runDueJobsOnce(now: Date): Promise<{
               saveLastMessage(reminderKey, adminChatId, `rem_${Date.now()}`, nowDmy);
               remindersRun.push(reminderKey);
               console.log(`[Scheduler] Đã gửi nhắc nhở trước giờ gửi cho Admin: ${rem.schedule_key}`);
-            } catch (err: any) {
-              console.error(`[Scheduler] Lỗi gửi nhắc nhở trước:`, err.message);
+            } catch (err: unknown) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              console.error(`[Scheduler] Lỗi gửi nhắc nhở trước:`, errMsg);
             }
           }
         }
@@ -246,8 +248,9 @@ async function runDueJobsOnce(now: Date): Promise<{
             saveLastMessage(alertKey, adminChatId, `alert_${Date.now()}`, nowDmy);
             remindersRun.push(alertKey);
             console.log(`[Scheduler] Đã gửi cảnh báo quá hạn cho Admin: ${rem.schedule_key}`);
-          } catch (err: any) {
-            console.error(`[Scheduler] Lỗi gửi cảnh báo quá hạn:`, err.message);
+          } catch (err: unknown) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            console.error(`[Scheduler] Lỗi gửi cảnh báo quá hạn:`, errMsg);
           }
         }
       }
@@ -271,8 +274,9 @@ async function runDueJobsOnce(now: Date): Promise<{
     if (patrolRes.triggered) {
       remindersRun.push(`patrol_reminder_${patrolRes.reminderCount}`);
     }
-  } catch (err: any) {
-    console.error(`[Scheduler] ❌ Lỗi thực thi runPatrolReminders:`, err.message);
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`[Scheduler] ❌ Lỗi thực thi runPatrolReminders:`, msg);
   }
 
   try {

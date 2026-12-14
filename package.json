@@ -13,7 +13,7 @@
     "dev:all": "tsx src/supervisor.ts",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings=0",
     "format": "prettier --write .",
     "set-webhook": "tsx scripts/setWebhook.ts",
     "delete-webhook": "tsx scripts/deleteWebhook.ts",

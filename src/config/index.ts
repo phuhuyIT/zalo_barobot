@@ -2,12 +2,19 @@ import fs from 'fs';
 import path from 'path';
 import * as jsYaml from 'js-yaml';
 import dotenv from 'dotenv';
-import { AppConfig, SquadConfig, ScheduleConfig } from '../types';
+import { AppConfig, ReminderConfig, SquadConfig, ScheduleConfig } from '../types';
 import { getRecipient, seedDefaultRecipients } from '../store';
 
 dotenv.config();
 
-const yaml = (jsYaml as any).default || jsYaml;
+const yaml = (jsYaml as unknown as { default?: typeof jsYaml }).default || jsYaml;
+
+interface RawAppConfig {
+  squads?: Record<string, SquadConfig>;
+  recipients?: Record<string, unknown>;
+  schedules?: ScheduleConfig[];
+  reminders?: ReminderConfig[];
+}
 
 let cachedConfig: AppConfig | null = null;
 
@@ -26,7 +33,7 @@ export function loadConfig(configPath?: string): AppConfig {
   }
 
   const fileContents = fs.readFileSync(resolvedPath, 'utf8');
-  const rawConfig = yaml.load(fileContents) as any;
+  const rawConfig = yaml.load(fileContents) as RawAppConfig | null;
 
   if (!rawConfig || typeof rawConfig !== 'object') {
     throw new Error(`Invalid YAML configuration in ${resolvedPath}`);

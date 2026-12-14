@@ -18,6 +18,30 @@ export default tseslint.config(
     ],
   },
   {
+    files: ['public/js/**/*.js'],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: 'script',
+      globals: {
+        window: 'readonly',
+        document: 'readonly',
+        fetch: 'readonly',
+        File: 'readonly',
+        Intl: 'readonly',
+        CSS: 'readonly',
+        ToggleEvent: 'readonly',
+        HTMLButtonElement: 'readonly',
+        navigator: 'readonly',
+        createImageBitmap: 'readonly',
+        btoa: 'readonly',
+        setTimeout: 'readonly',
+        clearTimeout: 'readonly',
+        console: 'readonly',
+        confirm: 'readonly',
+      },
+    },
+  },
+  {
     rules: {
       '@typescript-eslint/no-explicit-any': 'warn',
       '@typescript-eslint/no-unused-vars': [

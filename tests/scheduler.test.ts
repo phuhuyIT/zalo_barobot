@@ -18,7 +18,8 @@ describe('Scheduler runDueJobs() reminders and failure alert', () => {
     sentMessages = [];
     vi.spyOn(ZaloClient.prototype, 'sendMessage').mockImplementation(async (chatId: string, text: string) => {
       sentMessages.push({ chatId, text });
-      return { message_id: `mock_msg_${Date.now()}` } as any;
+      const messageId = `mock_msg_${Date.now()}`;
+      return { messageId, raw: { message_id: messageId } };
     });
 
     configModule.setConfig({

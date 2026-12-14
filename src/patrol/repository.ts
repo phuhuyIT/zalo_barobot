@@ -16,6 +16,84 @@ import {
   PatrolSummaryDailyStatus,
 } from './types';
 
+interface TableInfoRow {
+  name: string;
+}
+
+interface PatrolSiteConfigRow {
+  site_key: string;
+  display_name: string;
+  leader_user_id: string;
+  leader_user_id_2: string;
+  chat_id: string;
+  merge_with_sheet: number;
+  reminder_times: string;
+  max_reminders: number;
+  enabled: number;
+  created_at: string;
+  updated_at: string;
+}
+
+interface PatrolDailyStatusRow {
+  id: number;
+  date: string;
+  site_key: string;
+  group_id: string;
+  sender_id: string;
+  leader_user_id: string;
+  submitted: number;
+  has_patrol?: number;
+  selected_members: string | null;
+  shifts: string | null;
+  raw_message: string | null;
+  message_id: string | null;
+  received_at: string | null;
+  reminder_count: number;
+  last_reminder_at: string | null;
+  status: PatrolDailyStatus['status'];
+  created_at: string;
+  updated_at: string;
+}
+
+interface PatrolSummaryRow {
+  date: string;
+  summary_sent: number;
+  sent_at: string | null;
+  message_id: string | null;
+  last_content: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+interface PatrolMemberRow {
+  id: number;
+  full_name: string;
+  aliases: string | null;
+  created_at: string;
+}
+
+interface PatrolReporterRow {
+  id: number;
+  date: string;
+  site_key: string;
+  reporter_user_id: string;
+  group_id: string;
+  sender_id: string;
+  submitted: number;
+  has_patrol?: number;
+  is_multi_shift: number;
+  selected_members: string | null;
+  shifts: string | null;
+  raw_message: string | null;
+  message_id: string | null;
+  received_at: string | null;
+  reminder_count: number;
+  last_reminder_at: string | null;
+  status: PatrolReporterStatus['status'];
+  created_at: string;
+  updated_at: string;
+}
+
 const initializedDbs = new WeakSet<Database.Database>();
 
 /**
@@ -69,7 +147,7 @@ export function initPatrolTables(database: Database.Database): void {
   seedDefaultSiteConfigs(database);
 
   // 2. Bảng lưu trạng thái lịch đi tuần theo ngày và theo từng site (UNIQUE(date, site_key))
-  const tableInfo = database.prepare(`PRAGMA table_info(patrol_daily_status)`).all() as any[];
+  const tableInfo = database.prepare(`PRAGMA table_info(patrol_daily_status)`).all() as TableInfoRow[];
   if (tableInfo.length === 0) {
     database.exec(`
       CREATE TABLE IF NOT EXISTS patrol_daily_status (
@@ -294,7 +372,7 @@ export function seedDefaultPatrolMembers(database: Database.Database): void {
   }
 }
 
-function mapSiteConfigRow(row: any): PatrolSiteConfig {
+function mapSiteConfigRow(row: PatrolSiteConfigRow): PatrolSiteConfig {
   return {
     siteKey: row.site_key,
     displayName: row.display_name,
@@ -318,7 +396,7 @@ export function getPatrolSiteConfigs(database?: Database.Database): PatrolSiteCo
   try {
     const rows = d
       .prepare(`SELECT site_key, display_name, leader_user_id, leader_user_id_2, chat_id, merge_with_sheet, reminder_times, max_reminders, enabled, created_at, updated_at FROM patrol_site_configs ORDER BY site_key ASC`)
-      .all() as any[];
+      .all() as PatrolSiteConfigRow[];
 
     return rows.map(mapSiteConfigRow);
   } catch (err: unknown) {
@@ -340,7 +418,7 @@ export function getPatrolSiteConfig(
       `SELECT site_key, display_name, leader_user_id, leader_user_id_2, chat_id, merge_with_sheet, reminder_times, max_reminders, enabled, created_at, updated_at
        FROM patrol_site_configs WHERE site_key = ?`
     )
-    .get(siteKey) as any;
+    .get(siteKey) as PatrolSiteConfigRow | undefined;
 
   return row ? mapSiteConfigRow(row) : null;
 }
@@ -395,13 +473,13 @@ export function savePatrolSiteConfig(
       enabled,
       now,
       now
-    ) as any;
+    ) as PatrolSiteConfigRow;
 
     return mapSiteConfigRow(row);
   })();
 }
 
-function mapDailyStatusRow(row: any, fallbackSiteKey?: string): PatrolDailyStatus {
+function mapDailyStatusRow(row: PatrolDailyStatusRow, fallbackSiteKey?: string): PatrolDailyStatus {
   const members: string[] = safeJsonParse<string[]>(row.selected_members, []);
   const shifts: PatrolShift[] = safeJsonParse<PatrolShift[]>(row.shifts, []);
 
@@ -458,7 +536,7 @@ export function getPatrolDailyStatus(
        FROM patrol_daily_status
        WHERE date = ? AND site_key = ?`
     )
-    .get(date, siteKey) as any;
+    .get(date, siteKey) as PatrolDailyStatusRow | undefined;
 
   return row ? mapDailyStatusRow(row, siteKey) : null;
 }
@@ -477,7 +555,7 @@ export function getAllPatrolDailyStatusForDate(
        FROM patrol_daily_status
        WHERE date = ? ORDER BY site_key ASC`
     )
-    .all(date) as any[];
+    .all(date) as PatrolDailyStatusRow[];
 
   return rows.map((row) => mapDailyStatusRow(row));
 }
@@ -558,7 +636,7 @@ export function savePatrolSubmission(
       statusStr,
       now,
       now
-    ) as any;
+    ) as PatrolDailyStatusRow;
 
   return mapDailyStatusRow(row, siteKey);
 }
@@ -603,12 +681,12 @@ export function updatePatrolReminder(
       params.lastReminderAt,
       now,
       now
-    ) as any;
+    ) as PatrolDailyStatusRow;
 
   return mapDailyStatusRow(row, siteKey);
 }
 
-function mapSummaryRow(row: any): PatrolSummaryDailyStatus {
+function mapSummaryRow(row: PatrolSummaryRow): PatrolSummaryDailyStatus {
   return {
     date: row.date,
     summarySent: Boolean(row.summary_sent),
@@ -633,7 +711,7 @@ export function getPatrolSummaryStatus(
       `SELECT date, summary_sent, sent_at, message_id, last_content, created_at, updated_at
        FROM patrol_summary_status WHERE date = ?`
     )
-    .get(date) as any;
+    .get(date) as PatrolSummaryRow | undefined;
 
   return row ? mapSummaryRow(row) : null;
 }
@@ -675,7 +753,7 @@ export function savePatrolSummaryStatus(
       params.lastContent || null,
       now,
       now
-    ) as any;
+    ) as PatrolSummaryRow;
 
   return mapSummaryRow(row);
 }
@@ -688,7 +766,7 @@ export function getPatrolMembers(database?: Database.Database): PatrolMember[] {
   try {
     const rows = d
       .prepare(`SELECT id, full_name, aliases, created_at FROM patrol_members ORDER BY id ASC`)
-      .all() as any[];
+      .all() as PatrolMemberRow[];
 
     return rows.map((r) => ({
       id: r.id,
@@ -754,7 +832,7 @@ export function deletePatrolMember(id: number, database?: Database.Database): bo
   return res.changes > 0;
 }
 
-function mapReporterRow(row: any): PatrolReporterStatus {
+function mapReporterRow(row: PatrolReporterRow): PatrolReporterStatus {
   const members: string[] = safeJsonParse<string[]>(row.selected_members, []);
   const shifts: PatrolShift[] = safeJsonParse<PatrolShift[]>(row.shifts, []);
   return {
@@ -800,7 +878,7 @@ export function getPatrolReporterStatus(
        FROM patrol_reporter_status
        WHERE date = ? AND site_key = ? AND reporter_user_id = ?`
     )
-    .get(date, siteKey, reporterUserId) as any;
+    .get(date, siteKey, reporterUserId) as PatrolReporterRow | undefined;
   return row ? mapReporterRow(row) : null;
 }
 
@@ -829,7 +907,7 @@ export function listPatrolReporterStatuses(
            WHERE date = ?
            ORDER BY site_key ASC, reporter_user_id ASC`
         )
-        .all(date)) as any[];
+        .all(date)) as PatrolReporterRow[];
   return rows.map(mapReporterRow);
 }
 
@@ -907,7 +985,7 @@ export function savePatrolReporterSubmission(
       statusStr,
       now,
       now
-    ) as any;
+    ) as PatrolReporterRow;
 
   return mapReporterRow(row);
 }
@@ -950,7 +1028,7 @@ export function updatePatrolReporterReminder(
       params.lastReminderAt,
       now,
       now
-    ) as any;
+    ) as PatrolReporterRow;
 
   return mapReporterRow(row);
 }

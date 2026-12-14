@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { AddressInfo } from 'net';
 import express from 'express';
 import { Server } from 'http';
 import Database from 'better-sqlite3';
@@ -68,7 +69,7 @@ describe('Web API Endpoints (F12 & F13)', () => {
 
     await new Promise<void>((resolve) => {
       server = app.listen(0, () => {
-        const addr = server.address() as any;
+        const addr = server.address() as AddressInfo;
         baseUrl = `http://127.0.0.1:${addr.port}`;
         resolve();
       });
@@ -90,7 +91,9 @@ describe('Web API Endpoints (F12 & F13)', () => {
       expect(data.success).toBe(true);
       expect(data.recipients.length).toBe(2);
 
-      const groupMain = data.recipients.find((r: any) => r.key === 'group_main');
+      const groupMain = data.recipients.find(
+        (r: { key: string; assignedSchedules: Array<{ key: string }> }) => r.key === 'group_main'
+      );
       expect(groupMain).toBeDefined();
       expect(groupMain.assignedSchedules).toHaveLength(2);
       expect(groupMain.assignedSchedules[0].key).toBe('main_duty');

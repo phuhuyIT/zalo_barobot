@@ -172,8 +172,9 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
           chatId,
           `🆔 Thông tin định danh Zalo của bạn:\n• Chat ID (Nhóm/Chat): ${chatId}\n• User ID của bạn: ${senderId}`
         );
-      } catch (err: any) {
-        console.error('[Webhook] Lỗi gửi phản hồi /id:', err.message);
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.error('[Webhook] Lỗi gửi phản hồi /id:', msg);
       }
       return;
     }
@@ -204,8 +205,9 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
           messageId,
         });
         appendWebhookLog(`PATROL RESULT: ${JSON.stringify(patrolRes)}`);
-      } catch (pErr: any) {
-        appendWebhookLog(`PATROL ERROR: ${pErr.message}`);
+      } catch (pErr: unknown) {
+        const msg = pErr instanceof Error ? pErr.message : String(pErr);
+        appendWebhookLog(`PATROL ERROR: ${msg}`);
         console.error('[Webhook] Lỗi xử lý lệnh tuantra:', pErr);
       }
       return;
@@ -245,15 +247,17 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
             recipientKey: item.recipientKey,
             isAutomated: false, // Do người dùng gọi -> gửi ngay, không chặn bởi idempotency
           });
-        } catch (err: any) {
+        } catch (err: unknown) {
+          const msg = err instanceof Error ? err.message : String(err);
           console.error(
             `[Webhook] Lỗi gửi schedule ${item.scheduleKey} cho chat ${chatId}:`,
-            err.message
+            msg
           );
         }
       }
     }
-  } catch (error: any) {
-    console.error('[Webhook] Lỗi xử lý cập nhật tin nhắn Zalo:', error.message);
+  } catch (error: unknown) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.error('[Webhook] Lỗi xử lý cập nhật tin nhắn Zalo:', msg);
   }
 });
