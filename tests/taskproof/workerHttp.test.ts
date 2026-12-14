@@ -1,11 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import sharp from 'sharp';
 import { AddressInfo } from 'net';
 import { createWorkerApp, startWorkerHttp } from '../../src/taskproof/worker/http';
 import { WORKER_BIND_HOST } from '../../src/taskproof/env';
 import { WorkerRuntime } from '../../src/taskproof/worker/runtime';
+import { saveSession } from '../../src/taskproof/worker/session';
 import { ZcaLoginPort } from '../../src/taskproof/worker/zcaAdapter';
 
 function walkTsFiles(dir: string): string[] {
@@ -224,5 +226,109 @@ describe('task-proof worker HTTP (Step 5)', () => {
     expect(denied.status).toBe(403);
 
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+
+  it('send-report-album enforces auth, logs in temporarily if needed, sends multiple original images in 1 call, and logs out', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-whttp-album-'));
+    try {
+      const taskDir = path.join(tmp, 'proofs', 't1');
+      fs.mkdirSync(taskDir, { recursive: true });
+      const img1 = await sharp({
+        create: { width: 120, height: 180, channels: 3, background: { r: 30, g: 90, b: 200 } },
+      })
+        .jpeg()
+        .toBuffer();
+      const img2 = await sharp({
+        create: { width: 160, height: 120, channels: 3, background: { r: 200, g: 50, b: 50 } },
+      })
+        .png()
+        .toBuffer();
+      const p1 = path.join(taskDir, 's1.jpg');
+      const p2 = path.join(taskDir, 's2.png');
+      fs.writeFileSync(p1, img1);
+      fs.writeFileSync(p2, img2);
+
+      const sessionPath = path.join(tmp, 'missing-session.json');
+      const login = vi.fn().mockResolvedValue(undefined);
+      const logout = vi.fn();
+      const sendUserImages = vi.fn().mockResolvedValue({ sent: 2, batches: 1 });
+      const runtime = new WorkerRuntime({
+        loginPort: {
+          login,
+          loginQR: async () => ({ cookie: [], imei: 'x', userAgent: 'y' }),
+          logout,
+          sendUserImages,
+        } as unknown as ZcaLoginPort,
+        db: null,
+        getSessionFilePath: () => sessionPath,
+        getProofDir: () => path.join(tmp, 'proofs'),
+      });
+      const server = await startWorkerHttp(createWorkerApp({ runtime }), 0, WORKER_BIND_HOST);
+      const addr = server.address() as AddressInfo;
+      const base = `http://127.0.0.1:${addr.port}`;
+
+      const denied = await fetch(`${base}/internal/taskproof/send-report-album`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ task_id: 't1', user_id: '555', submissions: [] }),
+      });
+      expect(denied.status).toBe(403);
+
+      const authHeaders = { 'Content-Type': 'application/json', 'x-internal-key': 'test-internal-key' };
+      const badBody = await fetch(`${base}/internal/taskproof/send-report-album`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify({ task_id: 't1', user_id: '555', submissions: [] }),
+      });
+      expect(badBody.status).toBe(400);
+
+      const payload = {
+        task_id: 't1',
+        user_id: '555_0',
+        submissions: [
+          { id: 's1', stored_path: p1, image_url: '' },
+          { id: 's2', stored_path: p2, image_url: '' },
+        ],
+      };
+
+      const noSession = await fetch(`${base}/internal/taskproof/send-report-album`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify(payload),
+      });
+      expect(noSession.status).toBe(503);
+      expect(await noSession.json()).toMatchObject({ ok: false, error: 'zca_not_logged_in' });
+
+      saveSession({ cookie: [], imei: 'i', userAgent: 'ua' }, sessionPath);
+      const ok = await fetch(`${base}/internal/taskproof/send-report-album`, {
+        method: 'POST',
+        headers: authHeaders,
+        body: JSON.stringify(payload),
+      });
+      expect(ok.status).toBe(200);
+      expect(await ok.json()).toEqual({
+        success: true,
+        ok: true,
+        photos_sent: 2,
+        photos_skipped: 0,
+        batches: 1,
+      });
+
+      expect(login).toHaveBeenCalledTimes(1);
+      expect(sendUserImages).toHaveBeenCalledTimes(1);
+      const [calledUid, attachments, msg] = sendUserImages.mock.calls[0];
+      expect(calledUid).toBe('555');
+      expect(msg).toBe('');
+      expect(attachments).toHaveLength(2);
+      expect(attachments[0].data.equals(img1)).toBe(true);
+      expect(attachments[1].data.equals(img2)).toBe(true);
+      // Since no open linked tasks exist, worker logs out again right after delivery.
+      expect(logout).toHaveBeenCalledTimes(1);
+      expect(runtime.isLoggedIn()).toBe(false);
+
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });

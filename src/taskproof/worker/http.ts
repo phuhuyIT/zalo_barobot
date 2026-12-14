@@ -13,6 +13,7 @@ import { rejectIfInvalidInternalKey } from '../http/internalAuth';
 import { historyFetchCount, QUET_DEFAULT_COUNT, QUET_MAX_COUNT, QUET_MIN_COUNT } from '../quet';
 import { decodeImagePayload } from '../records/replaceImage';
 import { evictSampleCache } from './geminiVerifier';
+import { ReportAlbumSubmissionInput } from './reportAlbum';
 import { getWorkerRuntime, WorkerRuntime } from './runtime';
 
 export interface WorkerAppDeps {
@@ -176,6 +177,69 @@ export function createWorkerApp(deps: WorkerAppDeps = {}): Express {
       const message = err instanceof Error ? err.message : String(err);
       res.status(503).json({ error: message });
     }
+  });
+
+  app.post('/internal/taskproof/send-report-album', async (req, res) => {
+    if (rejectIfInvalidInternalKey(req, res)) return;
+    const taskId = typeof req.body?.task_id === 'string' ? req.body.task_id.trim() : '';
+    const userId = typeof req.body?.user_id === 'string' ? req.body.user_id.trim() : '';
+    const rawSubs = req.body?.submissions;
+    if (!taskId || !userId || !Array.isArray(rawSubs) || rawSubs.length === 0) {
+      res.status(400).json({
+        success: false,
+        ok: false,
+        photos_sent: 0,
+        photos_skipped: 0,
+        batches: 0,
+        error: 'task_id, user_id and submissions are required',
+      });
+      return;
+    }
+    const submissions: ReportAlbumSubmissionInput[] = [];
+    for (const item of rawSubs) {
+      if (!item || typeof item !== 'object') {
+        res.status(400).json({
+          success: false,
+          ok: false,
+          photos_sent: 0,
+          photos_skipped: 0,
+          batches: 0,
+          error: 'invalid submission entry',
+        });
+        return;
+      }
+      const rec = item as Record<string, unknown>;
+      const id = typeof rec.id === 'string' ? rec.id.trim() : '';
+      const storedPath =
+        rec.stored_path === null || rec.stored_path === undefined
+          ? null
+          : typeof rec.stored_path === 'string'
+            ? rec.stored_path
+            : null;
+      const imageUrl = typeof rec.image_url === 'string' ? rec.image_url.trim() : '';
+      if (!id) {
+        res.status(400).json({
+          success: false,
+          ok: false,
+          photos_sent: 0,
+          photos_skipped: 0,
+          batches: 0,
+          error: 'submission id is required',
+        });
+        return;
+      }
+      submissions.push({ id, stored_path: storedPath, image_url: imageUrl });
+    }
+
+    const result = await runtimeOf().sendReportAlbum({ taskId, userId, submissions });
+    res.status(result.httpStatus).json({
+      success: result.ok,
+      ok: result.ok,
+      photos_sent: result.photos_sent,
+      photos_skipped: result.photos_skipped,
+      batches: result.batches,
+      error: result.error,
+    });
   });
 
   return app;

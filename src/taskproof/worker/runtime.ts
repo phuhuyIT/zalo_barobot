@@ -58,7 +58,9 @@ import {
   ProofIngestResult,
 } from './proofIngest';
 import { clearAllHybridTimers, ingestAdminProof, releaseIdleHybridState } from './hybridIngest';
+import { downloadImageBytes } from './imageFetch';
 import { ScoreImagePair, setSiftArmed, stopImageMatcher, warmImageMatcher } from './imageMatch';
+import { prepareReportAttachments, ReportAlbumSubmissionInput } from './reportAlbum';
 import { scanGroupHistoryForTask } from './scanHistory';
 import { loadSession, saveSession, ZcaCredentials } from './session';
 import { createZcaLoginPort, ZcaInboundMessage, ZcaLoginPort } from './zcaAdapter';
@@ -206,6 +208,7 @@ export class WorkerRuntime {
   private listenLock: Promise<void> = Promise.resolve();
   private deadlineTickInFlight = false;
   private shuttingDown = false;
+  private reportSendInFlight = 0;
   private ingestActive = 0;
   private readonly activeIngestUsers = new Set<string>();
   private readonly ingestPending: Array<{ userKey: string | null; run: () => Promise<void> }> = [];
@@ -271,6 +274,7 @@ export class WorkerRuntime {
       linkedOpenCount: this.countOpenLinkedTasks(),
       pendingLink: this.hasPendingLink(),
       qrInFlight: this.qrInFlight,
+      reportInFlight: this.reportSendInFlight > 0,
     });
   }
 
@@ -1546,6 +1550,142 @@ export class WorkerRuntime {
     this.pendingLink = null;
     this.clearPendingTimer();
     return { httpStatus: 200, body: { success: true, official_chat_id: official, zca_group_id: zca } };
+  }
+
+  private async ensureLoggedInForReport(): Promise<{ ok: true } | { ok: false; error: string }> {
+    const run = this.listenLock.then(async (): Promise<{ ok: true } | { ok: false; error: string }> => {
+      if (this.loggedIn) return { ok: true };
+      if (this.qrInFlight) return { ok: false, error: 'zca_qr_in_flight' };
+      const saved = loadSession(this.deps.getSessionFilePath());
+      if (!saved) return { ok: false, error: 'zca_not_logged_in' };
+      try {
+        await this.deps.loginPort.login(saved);
+        this.loggedIn = true;
+        this.persistOwnUid();
+        return { ok: true };
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return { ok: false, error: `zca_login_failed: ${msg}` };
+      }
+    });
+    this.listenLock = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  /**
+   * Gửi album ảnh minh chứng hoàn thành qua zca-js tới DM cá nhân admin (1 tin nhiều ảnh).
+   * Tự login tạm từ session lưu nếu worker đang nghỉ sau khi đóng task cuối.
+   */
+  async sendReportAlbum(input: {
+    taskId: string;
+    userId: string;
+    submissions: ReportAlbumSubmissionInput[];
+  }): Promise<{
+    httpStatus: number;
+    ok: boolean;
+    photos_sent: number;
+    photos_skipped: number;
+    batches: number;
+    error?: string;
+  }> {
+    const taskId = (input.taskId || '').trim();
+    const cleanUserId = stripMemberId(input.userId || '');
+    if (!taskId || !cleanUserId || !Array.isArray(input.submissions) || input.submissions.length === 0) {
+      return {
+        httpStatus: 400,
+        ok: false,
+        photos_sent: 0,
+        photos_skipped: 0,
+        batches: 0,
+        error: 'task_id, user_id and submissions are required',
+      };
+    }
+    if (this.shuttingDown) {
+      return {
+        httpStatus: 503,
+        ok: false,
+        photos_sent: 0,
+        photos_skipped: input.submissions.length,
+        batches: 0,
+        error: 'worker_shutting_down',
+      };
+    }
+
+    this.reportSendInFlight += 1;
+    try {
+      if (!this.loggedIn) {
+        const auth = await this.ensureLoggedInForReport();
+        if (!auth.ok) {
+          return {
+            httpStatus: 503,
+            ok: false,
+            photos_sent: 0,
+            photos_skipped: input.submissions.length,
+            batches: 0,
+            error: auth.error,
+          };
+        }
+      }
+
+      const sendUserImages = this.deps.loginPort.sendUserImages;
+      if (!sendUserImages) {
+        return {
+          httpStatus: 503,
+          ok: false,
+          photos_sent: 0,
+          photos_skipped: input.submissions.length,
+          batches: 0,
+          error: 'sendUserImages not supported',
+        };
+      }
+
+      const downloadImage =
+        this.deps.downloadImage ??
+        ((url: string) => downloadImageBytes(url, { session: loadSession(this.deps.getSessionFilePath()) }));
+      const prepared = await prepareReportAttachments(input.submissions, {
+        proofDir: this.deps.getProofDir(),
+        downloadImage,
+      });
+
+      if (prepared.attachments.length === 0) {
+        return {
+          httpStatus: 422,
+          ok: false,
+          photos_sent: 0,
+          photos_skipped: input.submissions.length,
+          batches: 0,
+          error: 'no valid proof images',
+        };
+      }
+
+      try {
+        const sent = await sendUserImages(cleanUserId, prepared.attachments, '');
+        return {
+          httpStatus: 200,
+          ok: true,
+          photos_sent: sent.sent,
+          photos_skipped: prepared.skipped,
+          batches: sent.batches,
+        };
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[TaskProofWorker] sendReportAlbum thất bại (task ${taskId}):`, msg);
+        return {
+          httpStatus: 502,
+          ok: false,
+          photos_sent: 0,
+          photos_skipped: input.submissions.length,
+          batches: 0,
+          error: msg,
+        };
+      }
+    } finally {
+      this.reportSendInFlight = Math.max(0, this.reportSendInFlight - 1);
+      this.maybeStopListening();
+    }
   }
 }
 

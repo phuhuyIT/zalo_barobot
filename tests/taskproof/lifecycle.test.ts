@@ -139,7 +139,7 @@ describe('task-proof listen/stop + auto-remind + stale-cancel (Step 8)', () => {
   }
 
   describe('shouldKeepWorkerOnline', () => {
-    it('stays up for linked open tasks, pending link, or in-flight QR', () => {
+    it('stays up for linked open tasks, pending link, in-flight QR, or in-flight report', () => {
       expect(
         shouldKeepWorkerOnline({ linkedOpenCount: 1, pendingLink: false, qrInFlight: false })
       ).toBe(true);
@@ -148,6 +148,9 @@ describe('task-proof listen/stop + auto-remind + stale-cancel (Step 8)', () => {
       ).toBe(true);
       expect(
         shouldKeepWorkerOnline({ linkedOpenCount: 0, pendingLink: false, qrInFlight: true })
+      ).toBe(true);
+      expect(
+        shouldKeepWorkerOnline({ linkedOpenCount: 0, pendingLink: false, qrInFlight: false, reportInFlight: true })
       ).toBe(true);
     });
 

@@ -22,6 +22,7 @@ export interface KeepWorkerOnlineOpts {
   linkedOpenCount: number;
   pendingLink: boolean;
   qrInFlight: boolean;
+  reportInFlight?: boolean;
 }
 
 export interface StaleCancelRow {
@@ -42,6 +43,7 @@ export interface OpenLinkedTaskRow {
 export function shouldKeepWorkerOnline(opts: KeepWorkerOnlineOpts): boolean {
   if (opts.qrInFlight) return true;
   if (opts.pendingLink) return true;
+  if (opts.reportInFlight) return true;
   return opts.linkedOpenCount > 0;
 }
 

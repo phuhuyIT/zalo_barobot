@@ -124,3 +124,47 @@ export async function postAdminProof(body: {
   return workerFetch('POST', '/internal/taskproof/admin-proof', body, 60_000);
 }
 
+export interface ReportAlbumSubmissionRef {
+  id: string;
+  stored_path: string | null;
+  image_url: string;
+}
+
+export interface SendReportAlbumResult {
+  ok: boolean;
+  photosSent: number;
+  photosSkipped: number;
+  batches: number;
+  error?: string;
+}
+
+/** Gửi toàn bộ ảnh minh chứng qua worker (zca-js) thành 1 tin nhiều ảnh tới DM admin. */
+export async function postSendReportAlbum(body: {
+  task_id: string;
+  user_id: string;
+  submissions: ReportAlbumSubmissionRef[];
+}): Promise<SendReportAlbumResult> {
+  const { status, json } = await workerFetch(
+    'POST',
+    '/internal/taskproof/send-report-album',
+    body,
+    120_000
+  );
+  const ok = status >= 200 && status < 300 && json.ok === true;
+  const photosSent = typeof json.photos_sent === 'number' ? json.photos_sent : 0;
+  const photosSkipped =
+    typeof json.photos_skipped === 'number'
+      ? json.photos_skipped
+      : ok
+        ? 0
+        : body.submissions.length;
+  const batches = typeof json.batches === 'number' ? json.batches : 0;
+  const error =
+    typeof json.error === 'string' && json.error
+      ? json.error
+      : ok
+        ? undefined
+        : `worker HTTP ${status}`;
+  return { ok, photosSent, photosSkipped, batches, error };
+}
+

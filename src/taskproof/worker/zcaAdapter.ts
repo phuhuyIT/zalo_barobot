@@ -78,6 +78,16 @@ export interface ZcaMemberProfile {
   accountType?: number;
 }
 
+export interface ZcaImageAttachment {
+  data: Buffer;
+  filename: `${string}.${string}`;
+  metadata: {
+    totalSize: number;
+    width: number;
+    height: number;
+  };
+}
+
 export interface ZcaLoginPort {
   login(credentials: ZcaCredentials): Promise<void>;
   loginQR(opts: QrLoginOpts): Promise<ZcaCredentials>;
@@ -91,7 +101,26 @@ export interface ZcaLoginPort {
     threadId: string,
     content: { msg: string; mentions?: ZcaMention[] }
   ): Promise<void>;
+  sendUserImages?(
+    userId: string,
+    attachments: ZcaImageAttachment[],
+    msg?: string
+  ): Promise<{ sent: number; batches: number }>;
   getGroupChatHistory?(groupId: string, count?: number): Promise<ZcaHistoryPage>;
+}
+
+const DEFAULT_MAX_IMAGES_PER_MESSAGE = 9;
+
+export function chunkAttachments<T>(items: T[], maxPerBatch: number): T[][] {
+  if (items.length === 0) return [];
+  const size = Number.isFinite(maxPerBatch) && maxPerBatch >= 1
+    ? Math.floor(maxPerBatch)
+    : DEFAULT_MAX_IMAGES_PER_MESSAGE;
+  const batches: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    batches.push(items.slice(i, i + size));
+  }
+  return batches;
 }
 
 type RecentHistoryApi = API & {
@@ -770,6 +799,38 @@ export function createZcaLoginPort(): ZcaLoginPort {
         ZCA_CALL_TIMEOUT_MS,
         'zca sendGroupMessage timeout'
       );
+    },
+
+    async sendUserImages(
+      userId: string,
+      attachments: ZcaImageAttachment[],
+      msg = ''
+    ): Promise<{ sent: number; batches: number }> {
+      if (!activeApi) throw new Error('zca-js is not logged in');
+      if (attachments.length === 0) return { sent: 0, batches: 0 };
+      const ctx = activeApi.getContext() as {
+        settings?: { features?: { sharefile?: { max_file?: number } } };
+      };
+      const rawMax = Number(ctx?.settings?.features?.sharefile?.max_file);
+      const batchSize =
+        Number.isFinite(rawMax) && rawMax >= 1
+          ? Math.floor(rawMax)
+          : DEFAULT_MAX_IMAGES_PER_MESSAGE;
+      const chunks = chunkAttachments(attachments, batchSize);
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunk = chunks[i];
+        const timeoutMs = Math.min(120_000, Math.max(30_000, chunk.length * 10_000));
+        await withTimeout(
+          activeApi.sendMessage(
+            { msg: i === 0 ? msg : '', attachments: chunk },
+            userId,
+            ThreadType.User
+          ),
+          timeoutMs,
+          'zca sendUserImages timeout'
+        );
+      }
+      return { sent: attachments.length, batches: chunks.length };
     },
 
     async getGroupChatHistory(groupId: string, count = 50): Promise<ZcaHistoryPage> {
