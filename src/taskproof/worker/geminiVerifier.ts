@@ -408,8 +408,25 @@ async function generateJson(parts: unknown[], modelOverride?: string): Promise<u
       }
 
       const body = (await response.json()) as {
+        usageMetadata?: { totalTokenCount?: number };
         candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
       };
+      const db = peekWorkerDatabase() ?? peekDatabase();
+      if (db) {
+        const tokens = body.usageMetadata?.totalTokenCount;
+        const known = typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens >= 0;
+        try {
+          db.prepare(
+            `INSERT INTO gemini_usage (model, calls, tokens, missing) VALUES (?, 1, ?, ?)
+             ON CONFLICT(model) DO UPDATE SET
+               calls = calls + 1,
+               tokens = tokens + excluded.tokens,
+               missing = missing + excluded.missing`
+          ).run(model, known ? tokens : 0, known ? 0 : 1);
+        } catch (error) {
+          console.warn('[TaskProof] Không lưu được thống kê Gemini', error);
+        }
+      }
       const text = body.candidates?.[0]?.content?.parts?.[0]?.text;
       if (!text) throw new GeminiTransientError('gemini empty', 'Gemini trả về rỗng.');
       try {

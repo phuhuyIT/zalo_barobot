@@ -24,6 +24,7 @@ export const TASKPROOF_TABLES = [
   'group_id_map',
   'processed_messages',
   'taskproof_settings',
+  'gemini_usage',
   'task_member_progress',
 ] as const;
 
@@ -37,6 +38,13 @@ export function initTaskproofTables(database: Database.Database): void {
   if (initializedDbs.has(database)) return;
 
   database.exec(`
+    CREATE TABLE IF NOT EXISTS gemini_usage (
+      model TEXT PRIMARY KEY,
+      calls INTEGER NOT NULL,
+      tokens INTEGER NOT NULL,
+      missing INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS tasks (
       id TEXT PRIMARY KEY,
       short_code TEXT NOT NULL UNIQUE,

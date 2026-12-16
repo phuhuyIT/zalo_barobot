@@ -74,6 +74,17 @@ function handleRouteError(res: Response, error: unknown, statusCode = 500): void
   res.status(statusCode).json({ success: false, error: message });
 }
 
+webRouter.get('/api/gemini-usage', (_req: Request, res: Response) => {
+  try {
+    const models = getDatabase()
+      .prepare('SELECT model, calls, tokens, missing FROM gemini_usage ORDER BY tokens DESC, model')
+      .all();
+    res.json({ success: true, models });
+  } catch (error: unknown) {
+    handleRouteError(res, error);
+  }
+});
+
 /**
  * GET /api/schedules - Danh sách tất cả schedule và trạng thái hiện tại
  */

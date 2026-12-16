@@ -162,7 +162,7 @@
         }
         this.tabLoadedAt[tab] = now;
         if (tab === 'dashboard') {
-          await Promise.all([this.fetchSchedules(), this.loadOverview()]);
+          await Promise.all([this.fetchSchedules(), this.loadOverview(), this.fetchGeminiUsage()]);
         } else if (tab === 'leave-stats') {
           await this.fetchLeaveStats();
         } else if (tab === 'config' || tab === 'recipients') {
@@ -194,6 +194,25 @@
 
       refreshCurrentTab() {
         this.loadTab(this.activeTab, { force: true });
+      },
+
+      geminiUsage: [],
+      usageLoading: false,
+      usageError: false,
+      async fetchGeminiUsage() {
+        if (this.usageLoading) return;
+        this.usageLoading = true;
+        this.usageError = false;
+        try {
+          const res = await fetch('/api/gemini-usage');
+          const data = await res.json();
+          if (!res.ok || !data.success) throw new Error(data.error);
+          this.geminiUsage = data.models;
+        } catch {
+          this.usageError = true;
+        } finally {
+          this.usageLoading = false;
+        }
       },
 
       async fetchSchedules() {

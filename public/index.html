@@ -216,6 +216,35 @@
           </tbody>
         </table>
       </div>
+
+      <section class="panel" style="margin-top: 16px; padding: 16px;">
+        <div style="display: flex; align-items: center; justify-content: space-between;">
+          <h2 class="text-base font-semibold text-zinc-100">Gemini · Sử dụng tích lũy</h2>
+          <button type="button" class="quiet-link" @click="fetchGeminiUsage()" :disabled="usageLoading"
+            x-text="usageLoading ? 'Đang tải…' : 'Làm mới'"></button>
+        </div>
+        <p class="lede" x-show="usageError" role="alert">Không tải được thống kê Gemini.</p>
+        <p class="lede" x-show="!usageLoading && !usageError && !geminiUsage.length">Chưa ghi nhận lượt gọi Gemini nào.</p>
+        <div style="overflow-x: auto;" x-show="!usageError && geminiUsage.length">
+          <table class="min-w-full text-sm tabular-nums" style="text-align: right;">
+            <thead class="text-zinc-400">
+              <tr><th class="text-left py-3">Model</th><th>Lượt thành công</th><th>Token đã ghi nhận</th></tr>
+            </thead>
+            <tbody>
+              <template x-for="row in geminiUsage" :key="row.model">
+                <tr class="border-t border-white/10">
+                  <th scope="row" class="text-left py-3 font-medium" x-text="row.model"></th>
+                  <td x-text="row.calls.toLocaleString('vi-VN')"></td>
+                  <td>
+                    <span x-text="row.tokens.toLocaleString('vi-VN')"></span>
+                    <div class="text-xs text-zinc-400" x-show="row.missing" x-text="'Thiếu dữ liệu ' + row.missing + ' lượt'"></div>
+                  </td>
+                </tr>
+              </template>
+            </tbody>
+          </table>
+        </div>
+      </section>
     </div>
 
     <!-- ========================================== -->

@@ -1,3 +1,6 @@
+import Database from 'better-sqlite3';
+import * as store from '../../src/store';
+import { initTaskproofTables } from '../../src/taskproof/records/store';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GeminiKeyPool,
@@ -112,6 +115,9 @@ describe('Gemini API key rotation', () => {
 
     expect(geminiApiKey()).toBe('AIzaKeyOne1111');
 
+    const db = new Database(':memory:');
+    initTaskproofTables(db);
+    vi.spyOn(store, 'peekDatabase').mockReturnValue(db);
     const calledUrls: string[] = [];
     vi.stubGlobal(
       'fetch',
@@ -132,6 +138,7 @@ describe('Gemini API key rotation', () => {
         }
         return new Response(
           JSON.stringify({
+            usageMetadata: calledUrls.length <= 4 ? { totalTokenCount: 123 } : undefined,
             candidates: [
               {
                 content: {
@@ -161,6 +168,13 @@ describe('Gemini API key rotation', () => {
     await analyzeSamplePost(Buffer.from('fake-jpeg'));
     expect(calledUrls).toHaveLength(4);
     expect(calledUrls[3]).toContain('AIzaKeyThree3333');
+
+    await analyzeSamplePost(Buffer.from('fake-jpeg'), 'another-model');
+    expect(db.prepare('SELECT * FROM gemini_usage ORDER BY calls DESC').all()).toEqual([
+      { model: expect.any(String), calls: 2, tokens: 246, missing: 0 },
+      { model: 'another-model', calls: 1, tokens: 0, missing: 1 },
+    ]);
+    db.close();
   });
 
   it('throws GeminiQuotaExhaustedError (transient) when all keys hit 429 and GeminiConfigError when all are 401/403', async () => {
