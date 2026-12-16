@@ -62,6 +62,7 @@ const missingActionTimers = new Map<string, NodeJS.Timeout>();
 interface HybridTaskRow {
   id: string;
   short_code: string;
+  link: string;
   post_type: 'image' | 'video';
   reference_text: string;
   sample_meta: string | null;
@@ -83,7 +84,7 @@ function listHybridCandidates(
     : [zcaGroupId, uidFrom, cleanUid];
   return db
     .prepare(
-      `SELECT t.id, t.short_code, t.post_type, t.reference_text, t.sample_meta,
+      `SELECT t.id, t.short_code, t.link, t.post_type, t.reference_text, t.sample_meta,
               t.required_actions, t.required_count, t.sample_stored_path
        FROM tasks t
        WHERE ${taskFilter}
@@ -395,20 +396,14 @@ export async function ingestHybridProof(
     if (!addsRequiredAction(required, analysis, prevBefore)) {
       claimProcessedMessage(db, zcaGroupId, msgId, now());
       const text = formatMissingProofReply({
-        shortCode: task.short_code,
+        link: task.link,
         required,
         hasLiked: (prevBefore?.has_liked ?? 0) === 1,
         hasCommented: (prevBefore?.has_commented ?? 0) === 1,
         hasShared: (prevBefore?.has_shared ?? 0) === 1,
       });
       if (text) {
-        await mention(
-          deps,
-          zcaGroupId,
-          uidFrom,
-          displayName,
-          `${text}\nẢnh vừa gửi không bổ sung phần còn thiếu.`
-        );
+        await mention(deps, zcaGroupId, uidFrom, displayName, text);
       }
       return { outcome: 'discarded', reason: 'no_new_action' };
     }
@@ -462,24 +457,12 @@ export async function ingestHybridProof(
     claimProcessedMessage(db, zcaGroupId, msgId, now());
   }
   if (hitProofCap && !scored) {
-    const prev = cappedTask ? readProgress(db, cappedTask.id, uidFrom, cleanUid) : undefined;
-    const missing = cappedTask
-      ? formatMissingProofReply({
-          shortCode: cappedTask.short_code,
-          required: requiredOf(cappedTask),
-          hasLiked: (prev?.has_liked ?? 0) === 1,
-          hasCommented: (prev?.has_commented ?? 0) === 1,
-          hasShared: (prev?.has_shared ?? 0) === 1,
-        })
-      : null;
     await mention(
       deps,
       zcaGroupId,
       uidFrom,
       displayName,
-      missing
-        ? `${missing}\nĐã đủ ${GROUP_PROOF_CAP} ảnh, không nhận thêm.`
-        : `Đã đủ ${GROUP_PROOF_CAP} ảnh cho bài này. Không nhận thêm ảnh.`
+      `⛔ Đã đủ ${GROUP_PROOF_CAP} ảnh. Không nhận thêm ảnh.${cappedTask ? '\n' + cappedTask.link : ''}`
     );
     return { outcome: 'discarded', reason: 'proof_cap' };
   }
@@ -513,7 +496,7 @@ export async function ingestAdminProof(
 
   const task = db
     .prepare(
-      `SELECT id, short_code, post_type, reference_text, sample_meta,
+      `SELECT id, short_code, link, post_type, reference_text, sample_meta,
               required_actions, required_count, sample_stored_path,
               status, engine, zca_group_id
        FROM tasks WHERE id = ?`
@@ -912,7 +895,7 @@ async function notifyMissing(
   try {
     const latest = db
       .prepare(
-        `SELECT p.has_liked, p.has_commented, p.has_shared, p.is_completed, t.required_actions, t.short_code
+        `SELECT p.has_liked, p.has_commented, p.has_shared, p.is_completed, t.required_actions, t.short_code, t.link
          FROM task_member_progress p
          JOIN tasks t ON t.id = p.task_id
          WHERE p.task_id = ? AND (p.uid_from = ? OR p.uid_from = ?) AND t.status IN ('collecting', 'overdue')`
@@ -925,6 +908,7 @@ async function notifyMissing(
           is_completed: number;
           required_actions: string;
           short_code: string;
+          link: string;
         }
       | undefined;
     if (!latest || latest.is_completed === 1) return;
@@ -933,7 +917,7 @@ async function notifyMissing(
       return;
     }
     const text = formatMissingProofReply({
-      shortCode: latest.short_code,
+      link: latest.link,
       required: parseActionsJson(latest.required_actions) ?? ['like'],
       hasLiked: latest.has_liked === 1,
       hasCommented: latest.has_commented === 1,

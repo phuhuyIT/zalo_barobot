@@ -535,20 +535,21 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
   });
 
   it('names only the actions still missing, and says which photo to send', () => {
+    expect(memberProofGuide(['like', 'cmt'])).toBe(
+      '👍 Thích  💬 Bình luận\n📸 Gửi ảnh bài gốc thấy rõ lượt thích và bình luận của bạn.'
+    );
     const guide = memberProofGuide(['like', 'share']);
     expect(guide).toContain('ảnh bài gốc');
     expect(guide).toContain('trang cá nhân');
     expect(guide).not.toContain('Bình luận');
     const reply = formatMissingProofReply({
-      shortCode: '7ET6XI',
+      link: 'https://example.com/post',
       required: ['like', 'share'],
       hasLiked: false,
       hasCommented: false,
       hasShared: true,
     });
-    expect(reply).toContain('Đã ghi nhận Chia sẻ (Share).');
-    expect(reply).toContain('Like: Gửi ảnh like bài viết gốc.');
-    expect(reply).not.toContain('Chia sẻ: Chụp ảnh');
+    expect(reply).toBe('⚠️ Còn thiếu\nhttps://example.com/post\n👍 Thích\n📸 Gửi ảnh bài gốc đã thích.');
   });
 
   it('does not keep a photo that adds none of the required actions, and ignores blank rows for the cap', async () => {
@@ -601,10 +602,7 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
       }
     );
     expect(result).toMatchObject({ outcome: 'discarded', reason: 'no_new_action' });
-    expect(mentions[0]).toContain('Ảnh đã gửi chưa thể hiện việc cần làm.');
-    expect(mentions[0]).toContain('Like:');
-    expect(mentions[0]).toContain('Chia sẻ:');
-    expect(mentions[0]).toContain('không bổ sung');
+    expect(mentions[0]).toContain('⚠️ Còn thiếu\nhttps://www.facebook.com/page/posts/500\n👍 Thích  🔁 Chia sẻ');
     const stored = db
       .prepare(`SELECT COUNT(*) AS n FROM submissions WHERE task_id = ? AND id != 'blank-1'`)
       .get(created.id) as { n: number };

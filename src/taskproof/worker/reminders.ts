@@ -10,7 +10,7 @@
  * @all vs từng người: mention từng uid khi vừa một tin; @all khi không vừa.
  */
 
-import { ActionType } from '../actionParser';
+import { ActionType, memberActions } from '../actionParser';
 import { shouldAutoRemind } from '../records/lifecycle';
 import { CachedMember, stripMemberId } from './memberCache';
 import { ZcaMention } from './zcaAdapter';
@@ -85,12 +85,6 @@ function mentionLabel(name: string): string {
 
 const ACTION_ORDER: readonly ActionType[] = ['like', 'cmt', 'share'];
 
-const REMINDER_ACTION_LABELS: Record<ActionType, string> = {
-  like: 'like',
-  cmt: 'bình luận',
-  share: 'chia sẻ',
-};
-
 function canonicalActions(actions?: ActionType[]): ActionType[] {
   if (!actions || actions.length === 0) return [];
   const set = new Set(actions);
@@ -98,9 +92,7 @@ function canonicalActions(actions?: ActionType[]): ActionType[] {
 }
 
 export function formatReminderActions(actions?: ActionType[]): string {
-  const ordered = canonicalActions(actions);
-  if (ordered.length === 0) return 'nộp minh chứng';
-  return ordered.map((action) => REMINDER_ACTION_LABELS[action]).join(', ');
+  return actions?.length ? memberActions(canonicalActions(actions)) : 'ảnh minh chứng';
 }
 
 function buildMentionsMessage(
@@ -138,27 +130,18 @@ function buildMentionsMessage(
     .map(([, group]) => group);
 
   const mentions: ZcaMention[] = [];
-  const lines: string[] = [];
-  let pos = 0;
-
+  let msg = `${target}\n📸 Gửi ảnh còn thiếu`;
   for (const group of sortedGroups) {
-    if (lines.length > 0) pos += 1; // newline between lines
-    const tokens: string[] = [];
+    msg += '\n';
     for (const member of group.members) {
       const token = mentionLabel(member.display_name);
-      if (tokens.length > 0) pos += 1; // space between mentions
-      mentions.push({ pos, len: token.length, uid: member.user_id });
-      tokens.push(token);
-      pos += token.length;
+      mentions.push({ pos: msg.length, len: token.length, uid: member.user_id });
+      msg += token + ' ';
     }
-    const actionText = formatReminderActions(group.actions);
-    const suffix = `Các đồng chí này thực hiện ${actionText} bài viết ${target} nhé`;
-    const line = `${tokens.join(' ')} ${suffix}`;
-    pos += 1 + suffix.length; // space + suffix
-    lines.push(line);
+    msg += `→ ${formatReminderActions(group.actions)}`;
   }
 
-  return { msg: lines.join('\n'), mentions };
+  return { msg, mentions };
 }
 
 function buildAllMessage(
@@ -173,10 +156,9 @@ function buildAllMessage(
   const token = '@all';
   const actionText = formatReminderActions(requiredActions);
   const target = link ? link : shortCode;
-  const suffix = `Còn ${missingCount} người — các đồng chí thực hiện ${actionText} bài viết ${target} nhé`;
   return {
-    msg: `${token} ${suffix}`,
-    mentions: [{ pos: 0, len: token.length, uid: ALL_MENTION_UID }],
+    msg: `${target}\n${token} Còn ${missingCount} người cần gửi ảnh\n${actionText}`,
+    mentions: [{ pos: target.length + 1, len: token.length, uid: ALL_MENTION_UID }],
   };
 }
 
@@ -192,10 +174,9 @@ export function planReminder(opts: {
   const { missing, shortCode, maxMentions, maxTextLen, cacheAvailable, link, requiredActions } = opts;
 
   if (!cacheAvailable) {
-    const taskRef = link ? `bài viết ${link}` : `task ${shortCode}`;
     return {
       kind: 'generic',
-      msg: `Nhắc nộp minh chứng cho ${taskRef}. Không lấy được danh sách thành viên — đưa tài khoản phụ làm phó nhóm (hoặc tắt khóa xem thành viên) rồi /nhac lại.`,
+      msg: `${link || shortCode}\n📸 Ai chưa nộp, gửi ảnh vào nhóm nhé!\n${formatReminderActions(requiredActions)}`,
       mentions: [],
       missingCount: 0,
     };

@@ -614,7 +614,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
       expect(sendMessage).toHaveBeenCalledTimes(2);
       expect(sendMessage.mock.calls[0][0]).toBe('group_task');
       expect(sendMessage.mock.calls[0][1]).toBe(
-        `https://example.com/post\nCác đồng chí thực hiện nhé!\n${memberProofGuide(['like'])}`
+        `https://example.com/post\n${memberProofGuide(['like'])}`
       );
       expect(sendMessage.mock.calls[1][0]).toBe(ADMIN);
       expect(sendMessage.mock.calls[1][1]).toContain('Đã tạo task ABC123');

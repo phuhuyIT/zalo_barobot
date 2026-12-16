@@ -159,15 +159,15 @@ describe('task-proof reminders (Step 7)', () => {
       expect(plan.kind).toBe('mentions');
       expect(plan.missingCount).toBe(2);
       expect(plan.mentions).toHaveLength(2);
-      expect(plan.mentions[0]).toMatchObject({ pos: 0, uid: 'u1', len: '@An'.length });
+      expect(plan.mentions[0]).toMatchObject({ pos: 'ABC123\n📸 Gửi ảnh còn thiếu\n'.length, uid: 'u1', len: '@An'.length });
       expect(plan.mentions[1].uid).toBe('u2');
-      expect(plan.mentions[1].pos).toBe('@An '.length);
-      expect(plan.msg.startsWith('@An @Bình')).toBe(true);
+      expect(plan.mentions[1].pos).toBe('ABC123\n📸 Gửi ảnh còn thiếu\n@An '.length);
+      expect(plan.msg.includes('@An @Bình')).toBe(true);
       expect(plan.msg).toMatch(/ABC123/);
       expect(plan.msg).not.toMatch(/👉/); // no link when not provided
     });
 
-    it('appends the post link to mention messages when provided', () => {
+    it('shows the post link to mention messages when provided', () => {
       const plan = planReminder({
         missing: [
           { user_id: 'u1', display_name: 'An' },
@@ -180,7 +180,7 @@ describe('task-proof reminders (Step 7)', () => {
       });
       expect(plan.kind).toBe('mentions');
       expect(plan.msg).toContain(
-        'Các đồng chí này thực hiện nộp minh chứng bài viết https://facebook.com/post/123 nhé'
+        'https://facebook.com/post/123\n📸 Gửi ảnh còn thiếu\n@An → ảnh minh chứng'
       );
     });
 
@@ -202,8 +202,10 @@ describe('task-proof reminders (Step 7)', () => {
       expect(plan.missingCount).toBe(3);
       expect(plan.msg).toBe(
         [
-          '@An @Bình Các đồng chí này thực hiện like bài viết https://facebook.com/post/123 nhé',
-          '@Dũng Các đồng chí này thực hiện like, chia sẻ bài viết https://facebook.com/post/123 nhé',
+          'https://facebook.com/post/123',
+          '📸 Gửi ảnh còn thiếu',
+          '@An @Bình → 👍 Thích',
+          '@Dũng → 👍 Thích  🔁 Chia sẻ',
         ].join('\n')
       );
       expect(plan.mentions).toHaveLength(3);
@@ -231,12 +233,12 @@ describe('task-proof reminders (Step 7)', () => {
         cacheAvailable: true,
       });
       expect(plan.kind).toBe('all');
-      expect(plan.mentions).toEqual([{ pos: 0, len: 4, uid: ALL_MENTION_UID }]);
-      expect(plan.msg).toMatch(/^@all /);
+      expect(plan.mentions).toEqual([{ pos: 'ABC123\n'.length, len: 4, uid: ALL_MENTION_UID }]);
+      expect(plan.msg).toMatch(/\n@all /);
       expect(plan.msg).toMatch(/Còn 9 người/);
     });
 
-    it('appends the post link to @all messages when provided', () => {
+    it('shows the post link to @all messages when provided', () => {
       const missing = Array.from({ length: 9 }, (_, i) => ({
         user_id: `u${i}`,
         display_name: `N${i}`,
@@ -251,7 +253,7 @@ describe('task-proof reminders (Step 7)', () => {
       });
       expect(plan.kind).toBe('all');
       expect(plan.msg).toContain(
-        'Còn 9 người — các đồng chí thực hiện nộp minh chứng bài viết https://facebook.com/post/456 nhé'
+        'https://facebook.com/post/456\n@all Còn 9 người cần gửi ảnh'
       );
     });
 
@@ -284,7 +286,7 @@ describe('task-proof reminders (Step 7)', () => {
       expect(plan.msg).toMatch(/ABC123/);
     });
 
-    it('appends the post link to generic messages when provided', () => {
+    it('shows the post link to generic messages when provided', () => {
       const plan = planReminder({
         missing: [],
         shortCode: 'ABC123',
@@ -294,7 +296,7 @@ describe('task-proof reminders (Step 7)', () => {
         link: 'https://facebook.com/post/789',
       });
       expect(plan.kind).toBe('generic');
-      expect(plan.msg).toContain('cho bài viết https://facebook.com/post/789');
+      expect(plan.msg).toContain('https://facebook.com/post/789\n📸 Ai chưa nộp');
     });
   });
 
@@ -538,7 +540,7 @@ describe('task-proof reminders (Step 7)', () => {
       expect(getGroupInfo).toHaveBeenCalled();
       expect(sent).toHaveLength(1);
       expect(sent[0].threadId).toBe('zgr-1');
-      expect(sent[0].mentions).toEqual([{ pos: 0, len: '@Name-u1'.length, uid: 'u1' }]);
+      expect(sent[0].mentions).toEqual([{ pos: 'https://x\n📸 Gửi ảnh còn thiếu\n'.length, len: '@Name-u1'.length, uid: 'u1' }]);
       const row = db.prepare(`SELECT remind_count FROM tasks WHERE id = 't1'`).get() as { remind_count: number };
       expect(row.remind_count).toBe(1);
       db.close();
@@ -573,7 +575,7 @@ describe('task-proof reminders (Step 7)', () => {
 
       const result = await runtime.remind('t1');
       expect(result).toMatchObject({ httpStatus: 200, reminded: true, kind: 'mentions', missing_count: 1 });
-      expect(sent[0].mentions).toEqual([{ pos: 0, len: '@Name-u1'.length, uid: 'u1' }]);
+      expect(sent[0].mentions).toEqual([{ pos: 'https://x\n📸 Gửi ảnh còn thiếu\n'.length, len: '@Name-u1'.length, uid: 'u1' }]);
       expect(getTaskproofSetting('official_bot_uid', db)).toBe('bot1');
       db.close();
     });
@@ -612,7 +614,7 @@ describe('task-proof reminders (Step 7)', () => {
 
       const result = await runtime.remind('t1');
       expect(result).toMatchObject({ httpStatus: 200, reminded: true, kind: 'mentions', missing_count: 1 });
-      expect(sent[0].mentions).toEqual([{ pos: 0, len: '@An'.length, uid: 'u1' }]);
+      expect(sent[0].mentions).toEqual([{ pos: 'https://x\n📸 Gửi ảnh còn thiếu\n'.length, len: '@An'.length, uid: 'u1' }]);
       expect(getTaskproofSetting('official_bot_uid', db)).toBe('bot1');
       db.close();
     });
@@ -635,7 +637,7 @@ describe('task-proof reminders (Step 7)', () => {
       const result = await runtime.remind('t1');
       expect(result.kind).toBe('all');
       expect(result.missing_count).toBe(3);
-      expect(sent[0].mentions).toEqual([{ pos: 0, len: 4, uid: ALL_MENTION_UID }]);
+      expect(sent[0].mentions).toEqual([{ pos: 'https://x\n'.length, len: 4, uid: ALL_MENTION_UID }]);
       db.close();
     });
 
@@ -662,7 +664,7 @@ describe('task-proof reminders (Step 7)', () => {
       const result = await runtime.remind('t1');
       expect(result).toMatchObject({ httpStatus: 200, reminded: true, kind: 'generic' });
       expect(sent[0].mentions).toBeUndefined();
-      expect(sent[0].msg).toMatch(/không lấy được danh sách/i);
+      expect(sent[0].msg).toMatch(/Ai chưa nộp/);
       db.close();
     });
 
@@ -682,7 +684,7 @@ describe('task-proof reminders (Step 7)', () => {
       const result = await runtime.remind('t1');
       expect(result).toMatchObject({ httpStatus: 200, reminded: true, kind: 'generic' });
       expect(sent[0].mentions).toBeUndefined();
-      expect(sent[0].msg).toMatch(/bài viết https:\/\/x/);
+      expect(sent[0].msg).toMatch(/^https:\/\/x/);
       db.close();
     });
 
@@ -782,8 +784,10 @@ describe('task-proof reminders (Step 7)', () => {
       expect(sent).toHaveLength(1);
       expect(sent[0].msg).toBe(
         [
-          '@Name-u1 @Name-u2 Các đồng chí này thực hiện like bài viết https://x nhé',
-          '@Name-u4 Các đồng chí này thực hiện like, chia sẻ bài viết https://x nhé',
+          'https://x',
+          '📸 Gửi ảnh còn thiếu',
+          '@Name-u1 @Name-u2 → 👍 Thích',
+          '@Name-u4 → 👍 Thích  🔁 Chia sẻ',
         ].join('\n')
       );
       const sliced = (sent[0].mentions || []).map((m) => ({

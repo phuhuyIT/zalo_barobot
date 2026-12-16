@@ -394,11 +394,11 @@ export function fieldSummary(fields: ParsedTaskFields): string[] {
 /** Tin trong nhóm: link bài và ảnh thành viên phải nộp theo việc của task. */
 export function formatGroupTaskPost(created: InsertedTask, fields: ParsedTaskFields): string {
   const link = (fields.link || '').trim();
-  const ask = 'Các đồng chí thực hiện nhé!';
-  const isSift = (created.engine ?? fields.engine) === 'sift';
-  const guide =
-    !isSift && fields.actions && fields.actions.length > 0 ? `\n${memberProofGuide(fields.actions)}` : '';
-  return link ? `${link}\n${ask}${guide}` : `${ask}${guide}`;
+  const actions = fields.actions?.length ? fields.actions : ['like' as const];
+  const guide = (created.engine ?? fields.engine) === 'sift'
+    ? '📸 Gửi ảnh chụp bài viết vào nhóm.'
+    : memberProofGuide(actions);
+  return link ? `${link}\n${guide}` : guide;
 }
 
 export function resolveGroupChoice(raw: string, groups: LinkedGroup[]): LinkedGroup | null {

@@ -336,7 +336,7 @@ describe('task-proof listen/stop + auto-remind + stale-cancel (Step 8)', () => {
       expect(row.remind_count).toBe(1);
       expect(getGroupInfo).not.toHaveBeenCalled();
       expect(sent).toHaveLength(1);
-      expect(sent[0].mentions).toEqual([{ pos: 0, len: '@An'.length, uid: 'u1' }]);
+      expect(sent[0].mentions).toEqual([{ pos: sent[0].msg.indexOf('@An'), len: '@An'.length, uid: 'u1' }]);
       expect(runtime.isLoggedIn()).toBe(true);
       db.close();
     });

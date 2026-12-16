@@ -19,32 +19,35 @@ export const ACTION_LABELS: Record<ActionType, string> = {
   share: 'Chia sẻ (Share)',
 };
 
-/** Cách chụp từng việc. Like và Bình luận có thể chung một ảnh bài gốc. Share là ảnh trang cá nhân. */
-const PROOF_LINE: Record<ActionType, string> = {
-  like: 'Like: Gửi ảnh like bài viết gốc.',
-  cmt: 'Bình luận: Gửi ảnh thấy bình luận của bạn trên bài viết gốc.',
-  share: 'Chia sẻ: Chụp ảnh bài viết được share trên trang các nhân của bạn.',
+const MEMBER_ACTIONS: Record<ActionType, string> = {
+  like: '👍 Thích',
+  cmt: '💬 Bình luận',
+  share: '🔁 Chia sẻ',
 };
 
 function uniqueActions(actions: ActionType[]): ActionType[] {
   return actions.filter((action, index) => actions.indexOf(action) === index);
 }
 
+export function memberActions(actions: ActionType[]): string {
+  return uniqueActions(actions).map((action) => MEMBER_ACTIONS[action]).join('  ');
+}
+
 export function memberProofGuide(actions: ActionType[]): string {
-  const unique = uniqueActions(actions);
-  const lines = ['Ảnh thành viên cần nộp:'];
-  for (const action of unique) lines.push(`• ${PROOF_LINE[action]}`);
-  if (unique.includes('like') && unique.includes('cmt')) {
-    lines.push('Like và Bình luận có thể chung một ảnh, hoặc mỗi việc một ảnh.');
+  const lines = [memberActions(actions)];
+  if (actions.includes('like') && actions.includes('cmt')) {
+    lines.push('📸 Gửi ảnh bài gốc thấy rõ lượt thích và bình luận của bạn.');
+  } else if (actions.includes('cmt')) {
+    lines.push('📸 Gửi ảnh bài gốc có bình luận của bạn.');
+  } else if (actions.includes('like')) {
+    lines.push('📸 Gửi ảnh bài gốc đã thích.');
   }
-  if (unique.includes('share') && (unique.includes('like') || unique.includes('cmt'))) {
-    lines.push('Chia sẻ không dùng ảnh bài gốc. Đó là ảnh trên trang cá nhân.');
-  }
+  if (actions.includes('share')) lines.push('📸 Gửi ảnh bài đã chia sẻ trên trang cá nhân.');
   return lines.join('\n');
 }
 
 export function formatMissingProofReply(input: {
-  shortCode: string;
+  link: string;
   required: ActionType[];
   hasLiked: boolean;
   hasCommented: boolean;
@@ -56,18 +59,9 @@ export function formatMissingProofReply(input: {
     share: input.hasShared,
   };
   const required = uniqueActions(input.required);
-  const done = required.filter((action) => has[action]);
   const missing = required.filter((action) => !has[action]);
   if (missing.length === 0) return null;
-  const lines = [`Task #${input.shortCode}:`];
-  if (done.length > 0) {
-    lines.push(`Đã ghi nhận ${done.map((action) => ACTION_LABELS[action]).join(', ')}.`);
-  } else {
-    lines.push('Ảnh đã gửi chưa thể hiện việc cần làm.');
-  }
-  lines.push('Còn thiếu:');
-  for (const action of missing) lines.push(`• ${PROOF_LINE[action]}`);
-  return lines.join('\n');
+  return `⚠️ Còn thiếu\n${input.link}\n${memberProofGuide(missing)}`;
 }
 
 export function parseTaskSpec(input: string): ParsedTaskSpec {
