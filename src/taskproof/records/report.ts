@@ -3,8 +3,8 @@
  *
  * T6 — báo cáo hoàn thành.
  * Official bot sendPhoto chỉ nhận 1 ảnh mỗi tin nhắn, nên ảnh minh chứng được
- * worker gửi qua zca-js thành 1 tin nhắn nhiều ảnh (album) tới Zalo cá nhân
- * của admin (admin_zca_uid). Câu "Đã báo cáo task …" gửi qua official bot vào
+ * worker gửi qua zca-js thành 1 album tới Zalo cá nhân của admin
+ * (admin_zca_uid). Câu "Đã báo cáo task …" gửi qua official bot vào
  * admin_official_chat_id. Không gửi nhóm báo cáo hay nhóm task.
  * Một ảnh chết: log + bỏ qua, không hủy cả báo cáo.
  * /huy (cancelled) không vào hàng đợi này. Xóa proofs sau khi set reported_at.

@@ -6,6 +6,7 @@
  */
 
 import { getInternalApiKey, getWorkerOrigin } from '../env';
+import { reportAlbumSendTimeoutMs } from '../reportSendPlan';
 
 export type EnsureListeningState =
   | 'listening'
@@ -138,7 +139,7 @@ export interface SendReportAlbumResult {
   error?: string;
 }
 
-/** Gửi toàn bộ ảnh minh chứng qua worker (zca-js) thành 1 tin nhiều ảnh tới DM admin. */
+/** Gửi toàn bộ ảnh minh chứng qua worker (zca-js) thành 1 album tới DM admin. */
 export async function postSendReportAlbum(body: {
   task_id: string;
   user_id: string;
@@ -148,7 +149,7 @@ export async function postSendReportAlbum(body: {
     'POST',
     '/internal/taskproof/send-report-album',
     body,
-    120_000
+    reportAlbumSendTimeoutMs(body.submissions.length)
   );
   const ok = status >= 200 && status < 300 && json.ok === true;
   const photosSent = typeof json.photos_sent === 'number' ? json.photos_sent : 0;

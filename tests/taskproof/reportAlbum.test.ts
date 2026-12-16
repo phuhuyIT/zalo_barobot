@@ -7,6 +7,12 @@ import {
   prepareReportAttachments,
   prepareZcaImageAttachment,
 } from '../../src/taskproof/worker/reportAlbum';
+import {
+  reportAlbumBatchSize,
+  reportAlbumSendTimeoutMs,
+  REPORT_ALBUM_TIMEOUT_CAP_MS,
+  sendOneProofAlbum,
+} from '../../src/taskproof/reportSendPlan';
 import { chunkAttachments } from '../../src/taskproof/worker/zcaAdapter';
 
 describe('reportAlbum & zca multi-image batching', () => {
@@ -127,5 +133,62 @@ describe('reportAlbum & zca multi-image batching', () => {
     expect(chunkAttachments([], 9)).toEqual([]);
     expect(chunkAttachments([1, 2, 3], 9)).toEqual([[1, 2, 3]]);
     expect(chunkAttachments([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]);
+  });
+
+  it('keeps every proof in one album and retries a photo Zalo did not accept', async () => {
+    expect(reportAlbumBatchSize(50)).toBe(50);
+    expect(reportAlbumBatchSize(undefined)).toBe(9);
+    expect(chunkAttachments(Array.from({ length: 18 }, (_, i) => i), reportAlbumBatchSize(50))).toEqual([
+      Array.from({ length: 18 }, (_, i) => i),
+    ]);
+    expect(reportAlbumSendTimeoutMs(18)).toBe(25_000 * 18 + 30_000);
+    expect(reportAlbumSendTimeoutMs(10_000)).toBe(REPORT_ALBUM_TIMEOUT_CAP_MS);
+
+    const posts: Array<{ index: number; total: number; groupLayoutId: string; clientId: string }> = [];
+    let flakes = 0;
+    const result = await sendOneProofAlbum({
+      attachments: Array.from({ length: 18 }, (_, i) => i),
+      msg: '',
+      gapMs: 0,
+      attempts: 2,
+      now: () => 1_000,
+      sleep: async () => {},
+      upload: async (id) => ({ photoId: String(id) }),
+      postPhoto: async (photo) => {
+        if (photo.index === 10 && flakes === 0) {
+          flakes += 1;
+          throw new Error('not in album');
+        }
+        posts.push({
+          index: photo.index,
+          total: photo.total,
+          groupLayoutId: photo.groupLayoutId,
+          clientId: photo.clientId,
+        });
+      },
+    });
+
+    expect(result).toEqual({ sent: 18, batches: 1 });
+    expect(new Set(posts.map((post) => post.groupLayoutId))).toEqual(new Set(['1000']));
+    expect(posts.map((post) => post.index)).toEqual(Array.from({ length: 18 }, (_, i) => i));
+    expect(posts.every((post) => post.total === 18)).toBe(true);
+    expect(posts[10].clientId).not.toBe('1010');
+  });
+
+  it('stops the album when a photo still fails after its retries', async () => {
+    const postPhoto = vi.fn(async () => {
+      throw new Error('still down');
+    });
+    await expect(
+      sendOneProofAlbum({
+        attachments: [1, 2],
+        gapMs: 0,
+        attempts: 2,
+        sleep: async () => {},
+        upload: async (id) => ({ photoId: String(id) }),
+        postPhoto,
+      })
+    ).rejects.toThrow('still down');
+    expect(postPhoto).toHaveBeenCalledTimes(2);
   });
 });

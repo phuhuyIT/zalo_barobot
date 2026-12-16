@@ -2,7 +2,7 @@
  * reportAlbum.ts
  *
  * Đọc và chuẩn hóa từng ảnh minh chứng (giữ nguyên từng ảnh gốc thay vì ghép collage)
- * để worker gửi qua zca-js thành 1 tin nhắn nhiều ảnh (album) tới admin cá nhân.
+ * để worker gửi qua zca-js thành 1 album tới admin cá nhân.
  */
 
 import fsp from 'fs/promises';

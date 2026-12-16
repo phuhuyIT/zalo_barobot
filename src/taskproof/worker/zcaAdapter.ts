@@ -17,6 +17,11 @@ import {
   type Message,
 } from 'zca-js';
 import { HISTORY_API_MAX_COUNT, parseZcaTs } from '../quet';
+import {
+  reportAlbumBatchSize,
+  sendOneProofAlbum,
+  UploadedProofPhoto,
+} from '../reportSendPlan';
 import { withTimeout } from '../asyncTimeout';
 import { isImageHref } from './imageFetch';
 import { ZcaCredentials } from './session';
@@ -569,6 +574,164 @@ export function normalizeZcaInbound(message: ZcaRawInboundMessage): ZcaInboundMe
   return normalizeZcaInboundList(message)[0];
 }
 
+const PROOF_PHOTO_TIMEOUT_MS = 45_000;
+
+type ZcaCallUtils = {
+  makeURL: (baseURL: string, params?: Record<string, string | number>, apiVersion?: boolean) => string;
+  encodeAES: (data: string) => string | null;
+  request: (url: string, options?: { method?: string; body?: URLSearchParams }) => Promise<Response>;
+  resolve: (res: Response) => Promise<unknown>;
+};
+
+interface ProofPhotoPost {
+  userId: string;
+  fileServiceUrl: string;
+  uploaded: UploadedProofPhoto;
+  index: number;
+  total: number;
+  groupLayoutId: string;
+  desc: string;
+  clientId: string;
+}
+
+interface ProofUploadRow {
+  fileType?: string;
+  photoId?: string | number;
+  width?: number;
+  height?: number;
+  totalSize?: number;
+  normalUrl?: string;
+  hdUrl?: string;
+  thumbUrl?: string;
+}
+
+interface ProofAlbumApi {
+  custom: (
+    name: string,
+    callback: (args: { utils: ZcaCallUtils; props: ProofPhotoPost }) => Promise<unknown>
+  ) => void;
+  taskproofPostProofPhoto?: (props: ProofPhotoPost) => Promise<unknown>;
+  uploadAttachment: (
+    sources: ZcaImageAttachment[],
+    threadId: string,
+    type: ThreadType
+  ) => Promise<Array<ProofUploadRow | undefined>>;
+  zpwServiceMap?: { file?: string[] };
+}
+
+function proofAlbumApi(api: API): ProofAlbumApi {
+  return api as unknown as ProofAlbumApi;
+}
+
+const proofPosters = new WeakMap<API, (props: ProofPhotoPost) => Promise<unknown>>();
+
+async function uploadProofPhoto(
+  api: API,
+  userId: string,
+  attachment: ZcaImageAttachment
+): Promise<UploadedProofPhoto> {
+  const rows = await withTimeout(
+    proofAlbumApi(api).uploadAttachment([attachment], userId, ThreadType.User),
+    PROOF_PHOTO_TIMEOUT_MS,
+    'zca upload proof photo timeout'
+  );
+  const row = rows?.[0];
+  const photoId = row?.photoId == null ? '' : String(row.photoId);
+  if (!row || row.fileType !== 'image' || !photoId || photoId === '-1' || !row.normalUrl) {
+    throw new Error('proof photo upload was not accepted');
+  }
+  return {
+    photoId,
+    width: Number(row.width || attachment.metadata.width || 0),
+    height: Number(row.height || attachment.metadata.height || 0),
+    totalSize: Number(row.totalSize || attachment.metadata.totalSize || 0),
+    normalUrl: row.normalUrl,
+    hdUrl: row.hdUrl || row.normalUrl,
+    thumbUrl: row.thumbUrl || row.normalUrl,
+  };
+}
+
+function installedProofPoster(
+  api: ProofAlbumApi
+): ((props: ProofPhotoPost) => Promise<unknown>) | undefined {
+  const fn = api.taskproofPostProofPhoto;
+  return typeof fn === 'function' ? fn : undefined;
+}
+
+function proofPhotoPoster(api: API): (props: ProofPhotoPost) => Promise<unknown> {
+  const cached = proofPosters.get(api);
+  if (cached) return cached;
+  const tagged = proofAlbumApi(api);
+  if (!installedProofPoster(tagged)) {
+    try {
+      tagged.custom('taskproofPostProofPhoto', ({ utils, props }) => postProofPhotoRequest(utils, props));
+    } catch (err) {
+      if (!installedProofPoster(tagged)) throw err;
+    }
+  }
+  const installed = installedProofPoster(tagged);
+  if (!installed) throw new Error('proof album sender was not installed');
+  const poster = installed.bind(tagged);
+  proofPosters.set(api, poster);
+  return poster;
+}
+
+async function postProofPhoto(
+  api: API,
+  userId: string,
+  photo: {
+    uploaded: UploadedProofPhoto;
+    index: number;
+    total: number;
+    groupLayoutId: string;
+    desc: string;
+    clientId: string;
+  }
+): Promise<unknown> {
+  const fileServiceUrl = proofAlbumApi(api).zpwServiceMap?.file?.[0] || '';
+  if (!fileServiceUrl) throw new Error('zca file service is missing');
+  return withTimeout(
+    proofPhotoPoster(api)({ userId, fileServiceUrl, ...photo }),
+    PROOF_PHOTO_TIMEOUT_MS,
+    'zca send proof photo timeout'
+  );
+}
+
+async function postProofPhotoRequest(utils: ZcaCallUtils, props: ProofPhotoPost): Promise<unknown> {
+  const params: Record<string, string | number> = {
+    photoId: props.uploaded.photoId,
+    clientId: props.clientId,
+    desc: props.desc,
+    width: props.uploaded.width,
+    height: props.uploaded.height,
+    toid: String(props.userId),
+    rawUrl: props.uploaded.normalUrl,
+    hdUrl: props.uploaded.hdUrl,
+    thumbUrl: props.uploaded.thumbUrl,
+    normalUrl: props.uploaded.normalUrl,
+    hdSize: String(props.uploaded.totalSize),
+    zsource: -1,
+    ttl: 0,
+    jcp: '{"convertible":"jxl"}',
+  };
+  if (props.total > 1) {
+    params.groupLayoutId = props.groupLayoutId;
+    params.isGroupLayout = 1;
+    params.idInGroup = props.index;
+    params.totalItemInGroup = props.total;
+    params.extMsgProp = JSON.stringify({ groupMediaMsg: { groupLayoutId: props.groupLayoutId } });
+  }
+  const encrypted = utils.encodeAES(JSON.stringify(params));
+  if (!encrypted) throw new Error('failed to encrypt proof photo');
+  const body = new URLSearchParams();
+  body.append('params', encrypted);
+  const url = utils.makeURL(`${props.fileServiceUrl}/api/message/photo_original/send?`, { nretry: '0' });
+  const response = await utils.request(url, { method: 'POST', body });
+  const data = await utils.resolve(response);
+  if (data == null || data === '') throw new Error('proof photo was not accepted');
+  return data;
+}
+
 export function createZcaLoginPort(): ZcaLoginPort {
   let activeApi: API | null = null;
   let loopHandler: ((msg: ZcaInboundMessage) => void) | null = null;
@@ -806,29 +969,20 @@ export function createZcaLoginPort(): ZcaLoginPort {
       attachments: ZcaImageAttachment[],
       msg = ''
     ): Promise<{ sent: number; batches: number }> {
-      if (!activeApi) throw new Error('zca-js is not logged in');
+      const api = activeApi;
+      if (!api) throw new Error('zca-js is not logged in');
       if (attachments.length === 0) return { sent: 0, batches: 0 };
-      const ctx = activeApi.getContext() as {
+      const ctx = api.getContext() as {
         settings?: { features?: { sharefile?: { max_file?: number } } };
       };
-      const rawMax = Number(ctx?.settings?.features?.sharefile?.max_file);
-      const batchSize =
-        Number.isFinite(rawMax) && rawMax >= 1
-          ? Math.floor(rawMax)
-          : DEFAULT_MAX_IMAGES_PER_MESSAGE;
-      const chunks = chunkAttachments(attachments, batchSize);
+      const chunks = chunkAttachments(attachments, reportAlbumBatchSize(ctx?.settings?.features?.sharefile?.max_file));
       for (let i = 0; i < chunks.length; i += 1) {
-        const chunk = chunks[i];
-        const timeoutMs = Math.min(120_000, Math.max(30_000, chunk.length * 10_000));
-        await withTimeout(
-          activeApi.sendMessage(
-            { msg: i === 0 ? msg : '', attachments: chunk },
-            userId,
-            ThreadType.User
-          ),
-          timeoutMs,
-          'zca sendUserImages timeout'
-        );
+        await sendOneProofAlbum({
+          attachments: chunks[i],
+          msg: i === 0 ? msg : '',
+          upload: (attachment) => uploadProofPhoto(api, userId, attachment),
+          postPhoto: (photo) => postProofPhoto(api, userId, photo),
+        });
       }
       return { sent: attachments.length, batches: chunks.length };
     },

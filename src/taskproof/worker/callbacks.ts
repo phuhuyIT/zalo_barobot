@@ -6,6 +6,7 @@
  */
 
 import { getInternalApiKey, getOfficialBotOrigin } from '../env';
+import { REPORT_NOW_TIMEOUT_MS } from '../reportSendPlan';
 
 export async function postToOfficialBot(
   pathname: string,
@@ -58,7 +59,7 @@ export async function postLinkResult(body: {
 export async function postReportNow(
   taskId: string
 ): Promise<{ status: number; json: Record<string, unknown> }> {
-  return postToOfficialBot('/internal/taskproof/report-now', { task_id: taskId }, 180_000);
+  return postToOfficialBot('/internal/taskproof/report-now', { task_id: taskId }, REPORT_NOW_TIMEOUT_MS);
 }
 
 /** Việc chấm đã dừng — official bot gửi một tin cho admin. */
