@@ -3,7 +3,7 @@ import path from 'path';
 import * as jsYaml from 'js-yaml';
 import dotenv from 'dotenv';
 import { AppConfig, ReminderConfig, SquadConfig, ScheduleConfig } from '../types';
-import { getRecipient, seedDefaultRecipients } from '../store';
+import { getRecipient, isRecipientDeleted, seedDefaultRecipients } from '../store';
 
 dotenv.config();
 
@@ -95,6 +95,7 @@ export function reloadConfig(configPath?: string): AppConfig {
 
 export function getRecipientChatId(recipientKey: string, config?: AppConfig): string {
   try {
+    if (isRecipientDeleted(recipientKey)) return '';
     const fromStore = getRecipient(recipientKey);
     if (fromStore && fromStore.chat_id) {
       return fromStore.chat_id;

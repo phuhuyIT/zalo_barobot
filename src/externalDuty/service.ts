@@ -21,7 +21,7 @@ import {
   subSlotFromHeader,
 } from './columns';
 import { looksLikeDoiCommand, parseConfirmWord, parseDoiMessage } from './parser';
-import { dutyDateForSquad, minutesOf, sendTimeForSquad } from './prepare';
+import { dutyDateForSquad, minutesOf } from './prepare';
 import {
   clearPendingChanges,
   findReportByMessageId,
@@ -84,6 +84,11 @@ function visibleError(err: unknown, fallback: string): string {
   if (safe) return message;
   console.error('[ExternalDuty]', message);
   return fallback;
+}
+
+function sendTimeForSquad(squad: ExternalSquad): string | null {
+  const schedule = getEffectiveScheduleConfig(squad === 'main' ? 'main_duty' : 'culi_duty');
+  return schedule.effectiveEnabled ? schedule.effectiveSendTime || null : null;
 }
 
 async function loadRows(
@@ -334,9 +339,9 @@ export async function handleDoiCommand(
         const shown = item.cleared ? 'ô trống' : item.cellValue;
         const squadName = squadLabel(item.squad);
         const sendAt = sendTimeForSquad(item.squad);
-        const dueNow = minutesOf(getVietnamTimeParts(now).timeHM) >= minutesOf(sendAt);
+        const dueNow = sendAt && minutesOf(getVietnamTimeParts(now).timeHM) >= minutesOf(sendAt);
         lines.push(
-          `Đã xếp ${squadName}, ngày ${item.date}, ${item.shiftLabel}: ${shown}. Đã ghi vào Google Sheet.${dueNow ? '' : ` Sẽ gửi lúc ${sendAt}.`}`
+          `Đã xếp ${squadName}, ngày ${item.date}, ${item.shiftLabel}: ${shown}. Đã ghi vào Google Sheet.${!sendAt || dueNow ? '' : ` Sẽ gửi lúc ${sendAt}.`}`
         );
       }
     }
@@ -486,7 +491,8 @@ async function sendTouchedSquads(
   for (const squad of touched) {
     const date = dutyDateForSquad(squad, now);
     const scheduleKey = squad === 'main' ? 'main_duty' : 'culi_duty';
-    const due = minutesOf(getVietnamTimeParts(now).timeHM) >= minutesOf(sendTimeForSquad(squad));
+    const sendAt = sendTimeForSquad(squad);
+    const due = sendAt && minutesOf(getVietnamTimeParts(now).timeHM) >= minutesOf(sendAt);
     const primaryKey = squad === 'main' ? 'squad_main' : 'squad_culi';
     const primaryChat = getRecipientChatId(primaryKey);
     const already = primaryChat ? hasSentToday(scheduleKey, primaryChat, date, options.database) : false;

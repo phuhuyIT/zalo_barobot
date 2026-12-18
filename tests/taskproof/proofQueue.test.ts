@@ -168,6 +168,28 @@ describe('task-proof image queue + file store + quota (Step 9)', () => {
     fs.writeFileSync(samplePath, PNG);
     db.prepare(`UPDATE tasks SET sample_stored_path = ? WHERE id = 't1'`).run(samplePath);
 
+    const stale = await ingestProofImage(db, proofImage(), {
+      proofDir, downloadImage: async () => PNG,
+      scoreImages: async () => {
+        db.prepare("UPDATE tasks SET status = 'cancelled' WHERE id = 't1'").run();
+        return passScore();
+      },
+    });
+    expect(stale).toMatchObject({ outcome: 'skipped', reason: 'task_not_open' });
+    expect(db.prepare('SELECT id FROM submissions').all()).toEqual([]);
+    expect(db.prepare('SELECT msg_id FROM processed_messages').all()).toEqual([]);
+    db.prepare("UPDATE tasks SET status = 'collecting' WHERE id = 't1'").run();
+
+    const replaced = await ingestProofImage(db, proofImage(), {
+      proofDir, downloadImage: async () => PNG,
+      scoreImages: async () => {
+        fs.writeFileSync(samplePath + '.next', PNG);
+        fs.renameSync(samplePath + '.next', samplePath);
+        return passScore();
+      },
+    });
+    expect(replaced).toMatchObject({ outcome: 'skipped', reason: 'task_not_open' });
+
     const result = await ingestProofImage(db, proofImage(), {
       now: () => 100,
       proofDir,
@@ -437,9 +459,24 @@ describe('task-proof image queue + file store + quota (Step 9)', () => {
     expect(seen).toEqual(['http://cdn.example/a.jpg']);
   });
 
+  it('blocks session cookies on cleartext hosts and HTTPS downgrades', async () => {
+    const fetchImpl = vi.fn(async () => new Response(null, {
+      status: 302, headers: { location: 'http://photo.zalo.me/a.jpg' },
+    }));
+    const opts = { cookieHeader: 'session=dummy', lookup: async () => ['203.0.113.9'], fetchImpl };
+    expect(await downloadImageBytes('http://photo.zalo.me/a.jpg', opts)).toBeNull();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(await downloadImageBytes('https://photo.zalo.me/a.jpg', opts)).toBeNull();
+    expect(fetchImpl).toHaveBeenCalledOnce();
+  });
+
   it('connects to the pinned address and keeps the original Host', async () => {
     const hits: string[] = [];
     const server = http.createServer((req, res) => {
+      if (req.url === '/empty') {
+        res.writeHead(204).end();
+        return;
+      }
       hits.push(req.headers.host || '');
       res.setHeader('Content-Type', 'image/png');
       res.end(PNG);
@@ -457,6 +494,12 @@ describe('task-proof image queue + file store + quota (Step 9)', () => {
       const buf = Buffer.from(await res.arrayBuffer());
       expect(buf.equals(PNG)).toBe(true);
       expect(hits).toEqual([`cdn.example:${addr.port}`]);
+      const empty = await httpGetPinned(
+        new URL(`http://cdn.example:${addr.port}/empty`),
+        ['127.0.0.1'], {}, new AbortController().signal
+      );
+      expect(empty.status).toBe(204);
+      expect(empty.body).toBeNull();
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

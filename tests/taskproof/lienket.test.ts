@@ -43,11 +43,12 @@ describe('task-proof /lienket (Step 6)', () => {
     const ensureListening = vi.fn().mockResolvedValue({ status: 200, state: 'qr_required', raw: {} });
     const linkGroup = vi.fn().mockResolvedValue({
       status: 200,
-      json: { pending: true, expires_at: Date.now() + 120_000 },
+      json: { pending: true, challenge: 'challenge1', expires_at: Date.now() + 120_000 },
     });
 
     const started = Date.now();
     const handled = await handleTaskproofCommand(groupText('/lienket'), {
+      getAdminChatId: () => 'manager_1',
       sendMessage,
       ensureListening,
       linkGroup,
@@ -55,8 +56,9 @@ describe('task-proof /lienket (Step 6)', () => {
     expect(Date.now() - started).toBeLessThan(200);
     expect(handled).toBe(true);
     expect(linkGroup).toHaveBeenCalledWith('off_group', undefined);
+    expect(sendMessage.mock.calls[0][0]).toBe('manager_1');
     expect(sendMessage.mock.calls[0][1]).toMatch(/2 phút/);
-    expect(sendMessage.mock.calls[0][1]).toMatch(/ok/);
+    expect(sendMessage.mock.calls[0][1]).toContain('challenge1');
     expect(sendMessage.mock.calls[0][1]).toMatch(/QR/);
   });
 
@@ -69,6 +71,7 @@ describe('task-proof /lienket (Step 6)', () => {
     });
 
     await handleTaskproofCommand(groupText('/lienket zgr-abc'), {
+      getAdminChatId: () => 'manager_1',
       sendMessage,
       ensureListening,
       linkGroup,
@@ -84,11 +87,22 @@ describe('task-proof /lienket (Step 6)', () => {
       json: { error: 'official_chat_id already mapped to zgr-old' },
     });
     await handleTaskproofCommand(groupText('/lienket zgr-new'), {
+      getAdminChatId: () => 'manager_1',
       sendMessage,
       ensureListening: async () => ({ status: 200, state: 'listening', raw: {} }),
       linkGroup,
     });
     expect(sendMessage.mock.calls[0][1]).toMatch(/already mapped/);
+  });
+
+  it('blocks non-admin links before contacting the worker', async () => {
+    const ensureListening = vi.fn();
+    for (const cmd of ['/lienket', '/lienket zgr-abc']) {
+      await handleTaskproofCommand(groupText(cmd), {
+        getAdminChatId: () => 'someone_else', sendMessage: vi.fn(), ensureListening,
+      });
+    }
+    expect(ensureListening).not.toHaveBeenCalled();
   });
 
   it('does not swallow /gui', async () => {
@@ -98,7 +112,7 @@ describe('task-proof /lienket (Step 6)', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it('method A: next non-command group message captures threadId and fills tasks', async () => {
+  it('method A: only the exact challenge in a group captures threadId and fills tasks', async () => {
     const db = openDb();
     db.prepare(
       `INSERT INTO tasks (id, short_code, official_chat_id, zca_group_id,
@@ -128,11 +142,13 @@ describe('task-proof /lienket (Step 6)', () => {
       hasImage: false,
     });
     expect(skipped.linked).toBe(false);
-
+    expect(runtime.handleZcaMessage({
+      threadId: 'zgr-wrong', isGroup: true, text: 'ok', displayName: 'Other', hasImage: false,
+    }).linked).toBe(false);
     const dm = runtime.handleZcaMessage({
       threadId: 'user-1',
       isGroup: false,
-      text: 'ok',
+      text: String(opened.body.challenge),
       displayName: 'A',
       hasImage: false,
     });
@@ -141,7 +157,7 @@ describe('task-proof /lienket (Step 6)', () => {
     const captured = runtime.handleZcaMessage({
       threadId: 'zgr-real',
       isGroup: true,
-      text: 'ok',
+      text: String(opened.body.challenge),
       displayName: 'Nhóm nhiệm vụ',
       hasImage: false,
     });

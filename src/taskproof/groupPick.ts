@@ -22,7 +22,7 @@ import {
   resolveTaskDeadline,
 } from './records/tasks';
 import { ParsedTaskFields } from './commands/types';
-import { recordAdminSampleProof } from './sampleCaption';
+import { recordAdminSampleProof, SampleStorageError, storeTaskSample } from './sampleCaption';
 import { postEnsureListening, EnsureListeningResponse } from './http/workerClient';
 
 export const GROUP_PICK_TTL_MS = 10 * 60 * 1000;
@@ -496,20 +496,11 @@ export async function placeTaskInGroup(
   adminChatId: string,
   deps: PlaceTaskDeps
 ): Promise<InsertedTask | null> {
-  const insert = deps.insertTask ?? ((input: InsertTaskInput) => insertNewTask(input));
-  const deadlineUtcMs = resolveTaskDeadline(fields.deadlineUtcMs);
-  let created: InsertedTask;
-  try {
-    created = insert(taskInsertFromFields(fields, group.official_chat_id, deadlineUtcMs));
-  } catch (err: unknown) {
-    if (err instanceof DuplicateTaskError) {
-      await deps.sendMessage(adminChatId, duplicateTaskMessage(err.existing));
-      return null;
-    }
-    throw err;
-  }
-  await announcePlacedTask(created, fields, group, adminChatId, deps);
-  return created;
+  const pick = createGroupPick({ adminChatId, fields, groups: [group] });
+  const result = await completePickByIndex(pick.token, 1, deps);
+  if (result.ok) return result.created;
+  await deps.sendMessage(adminChatId, result.body);
+  return null;
 }
 
 export async function completePickByIndex(
@@ -545,6 +536,7 @@ export async function completePickByIndex(
   const insert = deps.insertTask ?? ((input: InsertTaskInput) => insertNewTask(input, db));
   const fields = fieldsFromPick(pick);
   let created: InsertedTask | undefined;
+  let sample: ReturnType<typeof storeTaskSample> | undefined;
   let placed: boolean;
   try {
     placed = db.transaction(() => {
@@ -557,9 +549,13 @@ export async function completePickByIndex(
           resolveTaskDeadline(fields.deadlineUtcMs, now, db)
         )
       );
+      sample = storeTaskSample(db, pick.admin_chat_id, created.id, fields.link, now);
       return true;
-    })();
+    }).immediate();
   } catch (err: unknown) {
+    if (err instanceof SampleStorageError) {
+      return { ok: false, status: 409, title: 'Thiếu ảnh mẫu', body: err.message };
+    }
     if (err instanceof DuplicateTaskError) {
       return {
         ok: false,
@@ -570,7 +566,7 @@ export async function completePickByIndex(
     }
     throw err;
   }
-  if (!placed || !created) {
+  if (!placed || !created || !sample) {
     return {
       ok: false,
       status: 409,
@@ -585,6 +581,7 @@ export async function completePickByIndex(
         adminChatId: pick.admin_chat_id,
         taskId: created.id,
         zcaGroupId: group.zca_group_id,
+        sample,
         now,
       },
       db

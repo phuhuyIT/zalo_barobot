@@ -24,7 +24,6 @@ import {
   formatVnDeadline,
   getOpenGroupPickForAdmin,
   listLinkedGroups,
-  placeTaskInGroup,
   resolveGroupChoice,
   updateOpenPickCaption,
 } from '../groupPick';
@@ -68,7 +67,7 @@ import {
   writeAcceptedSample,
 } from '../sampleCaption';
 import { parseTaskproofCommand } from './parser';
-import { isUnsupportedEvent, redactSecrets } from './payload';
+import { isUnsupportedEvent } from './payload';
 import { getTaskByExactShortCode, TaskShortCodeRow } from './shortCode';
 import { ParseCommandResult, ParsedTaskFields, WebhookInbound } from './types';
 
@@ -242,7 +241,7 @@ async function maybeHintPreviewCard(
 
 function loginHint(listen: EnsureListeningResponse): string {
   if (listen.state === 'qr_required') {
-    return 'QR đang gửi admin. Quét xong hãy gõ `ok` trong nhóm này.';
+    return 'QR đang gửi admin. Hãy quét mã để worker đăng nhập.';
   }
   if (listen.status >= 400) {
     return `Worker chưa đăng nhập zca-js (${listen.state}${listen.error ? `: ${listen.error}` : ''}).`;
@@ -302,13 +301,18 @@ async function handleLienket(
   }
 
   if (parsed.method === 'A') {
+    const challenge = link.json.challenge;
+    if (typeof challenge !== 'string' || !challenge.trim()) {
+      await deps.sendMessage(inbound.chatId, 'Worker chưa cung cấp mã liên kết. Thử lại sau.');
+      return;
+    }
     const lines = [
-      'Đang mở liên kết 2 phút.',
-      'Gõ `ok` trong nhóm này (tài khoản phụ zca-js phải ở trong nhóm).',
+      'Đang mở liên kết 2 phút. Gửi đúng mã sau vào nhóm vừa gọi /lienket (tài khoản phụ zca-js phải ở trong nhóm).',
+      challenge,
     ];
     const hint = loginHint(listen);
     if (hint) lines.push(hint);
-    await deps.sendMessage(inbound.chatId, lines.join('\n'));
+    await deps.sendMessage(inbound.senderId, lines.join('\n'));
     return;
   }
 
@@ -597,32 +601,14 @@ async function handleQuet(
   await deps.sendMessage(inbound.chatId, quetReply(code, parsed.count, result.status, result.json));
 }
 
-function placeDeps(deps: TaskproofCommandDeps): {
-  sendMessage: TaskproofCommandDeps['sendMessage'];
-  insertTask: TaskproofCommandDeps['insertTask'];
-  ensureListening: TaskproofCommandDeps['ensureListening'];
-} {
-  return {
-    sendMessage: deps.sendMessage,
-    insertTask: deps.insertTask ?? defaultInsertTask,
-    ensureListening: deps.ensureListening,
-  };
-}
-
-async function placeOrPickGroups(
+async function pickSampleGroup(
   fields: ParsedTaskFields,
   inbound: WebhookInbound,
-  deps: TaskproofCommandDeps,
-  opts: { alwaysAsk?: boolean } = {}
+  deps: TaskproofCommandDeps
 ): Promise<void> {
   const groups = (deps.listLinkedGroups ?? defaultListLinkedGroups)();
   if (groups.length === 0) {
     await deps.sendMessage(inbound.chatId, NO_LINKED_GROUPS_HINT);
-    return;
-  }
-
-  if (groups.length === 1 && !opts.alwaysAsk) {
-    await placeTaskInGroup(fields, groups[0], inbound.chatId, placeDeps(deps));
     return;
   }
 
@@ -636,7 +622,7 @@ async function placeOrPickGroups(
   const base = deps.publicBaseUrl?.() ?? '';
   await deps.sendMessage(
     inbound.chatId,
-    formatPickerMessage(pick, base || undefined, { sample: Boolean(opts.alwaysAsk) })
+    formatPickerMessage(pick, base || undefined, { sample: true })
   );
 }
 
@@ -676,7 +662,7 @@ async function sendSamplePicker(
     await deps.sendMessage(inbound.chatId, formatPickerMessage(updated, base || undefined, { sample: true }));
     return;
   }
-  await placeOrPickGroups(
+  await pickSampleGroup(
     {
       link: pending.link,
       caption,
@@ -689,8 +675,7 @@ async function sendSamplePicker(
       engine: pending.engine ?? undefined,
     },
     inbound,
-    deps,
-    { alwaysAsk: true }
+    deps
   );
 }
 
@@ -760,53 +745,49 @@ async function handleTaskCreate(
   cancelOpenGroupPicks(inbound.chatId);
   clearSamplePending(inbound.chatId);
 
-  if (fields.needsSampleImage && !fields.caption) {
-    const groups = (deps.listLinkedGroups ?? defaultListLinkedGroups)();
-    if (groups.length === 0) {
-      await deps.sendMessage(inbound.chatId, NO_LINKED_GROUPS_HINT);
-      return;
-    }
-    if (groups.length === 1) {
-      const existing = findSingleGroupDuplicate(groups[0].official_chat_id, fields.link);
-      if (existing) {
-        await deps.sendMessage(inbound.chatId, duplicateTaskMessage(existing));
-        return;
-      }
-    }
-    const actionsForPending =
-      effectiveEngine === 'sift' && (!fields.actions || fields.actions.length === 0)
-        ? (['like'] as const)
-        : fields.actions ?? null;
-    saveAwaitingSample({
-      adminChatId: inbound.chatId,
-      link: fields.link,
-      requiredCount: fields.requiredCount,
-      deadline: fields.deadlineUtcMs && fields.deadlineUtcMs > 0 ? fields.deadlineUtcMs : 0,
-      now,
-      requiredActions: actionsForPending ? [...actionsForPending] : null,
-      postType: fields.postType ?? null,
-      postTypeLocked: Boolean(fields.postTypeLocked),
-      engine: effectiveEngine,
-    });
-    const actionsReady =
-      effectiveEngine === 'sift' || Boolean(fields.actions && fields.actions.length > 0);
-    if (!actionsReady) {
-      const photoAttached = isSampleImageMessage(inbound) && Boolean(inboundPhotoUrl(inbound));
-      await deps.sendMessage(inbound.chatId, photoAttached ? RESEND_SAMPLE_PHOTO : ACTIONS_ASK_REPLY);
-      return;
-    }
-    if (isSampleImageMessage(inbound) && inboundPhotoUrl(inbound)) {
-      await acceptSamplePhoto(inbound, deps);
-      return;
-    }
-    await deps.sendMessage(
-      inbound.chatId,
-      sampleAskReply(actionsForPending ? [...actionsForPending] : null, effectiveEngine)
-    );
+  const groups = (deps.listLinkedGroups ?? defaultListLinkedGroups)();
+  if (groups.length === 0) {
+    await deps.sendMessage(inbound.chatId, NO_LINKED_GROUPS_HINT);
     return;
   }
-
-  await placeOrPickGroups(fields, inbound, deps);
+  if (groups.length === 1) {
+    const existing = findSingleGroupDuplicate(groups[0].official_chat_id, fields.link);
+    if (existing) {
+      await deps.sendMessage(inbound.chatId, duplicateTaskMessage(existing));
+      return;
+    }
+  }
+  const actionsForPending =
+    effectiveEngine === 'sift' && (!fields.actions || fields.actions.length === 0)
+      ? (['like'] as const)
+      : fields.actions ?? null;
+  saveAwaitingSample({
+    adminChatId: inbound.chatId,
+    link: fields.link,
+    caption: fields.caption,
+    requiredCount: fields.requiredCount,
+    deadline: fields.deadlineUtcMs && fields.deadlineUtcMs > 0 ? fields.deadlineUtcMs : 0,
+    now,
+    requiredActions: actionsForPending ? [...actionsForPending] : null,
+    postType: fields.postType ?? null,
+    postTypeLocked: Boolean(fields.postTypeLocked),
+    engine: effectiveEngine,
+  });
+  const actionsReady =
+    effectiveEngine === 'sift' || Boolean(fields.actions && fields.actions.length > 0);
+  if (!actionsReady) {
+    const photoAttached = isSampleImageMessage(inbound) && Boolean(inboundPhotoUrl(inbound));
+    await deps.sendMessage(inbound.chatId, photoAttached ? RESEND_SAMPLE_PHOTO : ACTIONS_ASK_REPLY);
+    return;
+  }
+  if (isSampleImageMessage(inbound) && inboundPhotoUrl(inbound)) {
+    await acceptSamplePhoto(inbound, deps);
+    return;
+  }
+  await deps.sendMessage(
+    inbound.chatId,
+    sampleAskReply(actionsForPending ? [...actionsForPending] : null, effectiveEngine)
+  );
 }
 
 async function maybeAnswerActions(
@@ -1045,6 +1026,22 @@ async function handleSuatask(
     ];
     if (result.reopened) {
       lines.push('Chưa đủ số người và báo cáo chưa gửi. Task mở lại, đang thu.');
+      try {
+        const listen = await (deps.ensureListening ?? postEnsureListening)(task.id);
+        if (listen.status >= 400) lines.push(loginHint(listen));
+      } catch {
+        lines.push('Chưa kết nối được worker. Kiểm tra lại trước khi thu ảnh.');
+      }
+    } else if (result.closed) {
+      lines.push('Task đã đủ số người và được đóng.');
+      try {
+        await (deps.kickReport ?? defaultKickReport)(task.id);
+      } catch {
+        lines.push('Báo cáo chưa gửi được, sẽ thử lại sau.');
+      }
+      void (deps.maybeStop ?? postMaybeStop)().catch((err: unknown) => {
+        console.warn('[TaskProof] /suatask maybe-stop:', err instanceof Error ? err.name : 'unknown');
+      });
     }
     await deps.sendMessage(inbound.chatId, lines.join('\n'));
   } catch (err: unknown) {
@@ -1132,6 +1129,10 @@ export async function handleTaskproofCommand(
       await sendSafe(deps, inbound.chatId, LIENKET_IN_GROUP_HINT);
       return true;
     }
+    if (inbound.chatType !== 'GROUP' || !adminId || inbound.senderId !== adminId) {
+      await sendSafe(deps, inbound.chatId, 'Chỉ quản trị viên được liên kết nhóm.');
+      return true;
+    }
     if (!parsed.ok) {
       if (parsed.error) await sendSafe(deps, inbound.chatId, parsed.error);
       return true;
@@ -1147,13 +1148,6 @@ export async function handleTaskproofCommand(
     }
     await sendSafe(deps, inbound.chatId, GROUP_COMMAND_HINT);
     return true;
-  }
-
-  if (!parsed.ok && parsed.command === 'task' && /Không đọc được Link/.test(parsed.error)) {
-    console.warn(
-      '[TaskProof] /task thiếu Link — payload đã che secret:',
-      JSON.stringify(redactSecrets(inbound.rawBody))
-    );
   }
 
   if (!parsed.ok) {

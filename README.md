@@ -126,7 +126,7 @@ zalo_barobot/
 ## 3. Cài đặt & Chạy môi trường Local
 
 ### 3.1. Yêu cầu môi trường
-- **Node.js**: Phiên bản 20.x LTS trở lên (khuyên dùng Node 20 hoặc 24).
+- **Node.js**: Dùng Node.js 22.x từ 22.13.0 trở lên để khớp với CI và các phiên bản phụ thuộc đã khóa.
 - **npm**: Phiên bản 9.x trở lên.
 
 ### 3.2. Các bước cài đặt
@@ -222,6 +222,11 @@ Script [`scripts/getChatId.ts`](./scripts/getChatId.ts) sử dụng cơ chế Po
 Webhook giúp Bot nhận tin nhắn từ Zalo tức thì (dùng cho lệnh `/gui` - F3):
 
 ### 6.1. Khi test Local
+
+Đặt `ZALO_WEBHOOK_SECRET` riêng và gửi cùng mỗi request qua header `x-bot-api-secret-token`, kể cả khi dùng tunnel. Chỉ khi thử trực tiếp trên localhost, có thể dùng `NODE_ENV=development` và `ZALO_WEBHOOK_ENFORCE_SECRET=false`. Dùng khóa riêng khác cho `INTERNAL_API_KEY`.
+
+Chỉ quản trị viên có ID trùng `admin_official_chat_id` được gửi `/lienket` trong nhóm. Khi liên kết tự động, bot gửi mã một lần qua tin nhắn riêng cho quản trị viên. Gửi đúng mã đó vào nhóm trong hai phút.
+
 - **Nếu dùng GitHub Codespaces**: 
   1. Chạy `npm run dev`.
   2. Bấm vào tab **Ports** $\rightarrow$ Chuột phải vào cổng `3000` $\rightarrow$ Chuyển **Port Visibility** thành **Public**.

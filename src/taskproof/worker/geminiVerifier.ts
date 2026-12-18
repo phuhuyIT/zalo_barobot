@@ -39,7 +39,7 @@ const VALID_LEFT_ICONS = new Set(['solid-blue', 'solid-red', 'gray-outline', 'no
 const GEMINI_FETCH_TIMEOUT_MS = 30_000;
 /** Một JPEG 768px. Trần để task đã đóng không giữ buffer mãi trên Railway 512MB. */
 const SAMPLE_CACHE_MAX = 32;
-const sampleJpegCache = new Map<string, Buffer>();
+const sampleJpegCache = new Map<string, { jpeg: Buffer; version: string }>();
 
 export class GeminiTransientError extends Error {
   readonly alertSentence: string;
@@ -126,7 +126,7 @@ export function _resetGeminiKeyPoolForTests(): void {
   defaultGeminiKeyPool.reset();
 }
 
-const sampleInFlight = new Map<string, Promise<Buffer>>();
+const sampleInFlight = new Map<string, { load: Promise<Buffer>; version: string }>();
 const sampleGeneration = new Map<string, number>();
 
 export function evictSampleCache(taskId: string): void {
@@ -145,10 +145,10 @@ export function sweepSampleCache(activeTaskIds: ReadonlySet<string>): void {
   }
 }
 
-function rememberSample(taskId: string, jpeg: Buffer, generation: number): void {
+function rememberSample(taskId: string, jpeg: Buffer, generation: number, version: string): void {
   if ((sampleGeneration.get(taskId) || 0) !== generation) return;
   sampleJpegCache.delete(taskId);
-  sampleJpegCache.set(taskId, jpeg);
+  sampleJpegCache.set(taskId, { jpeg, version });
   while (sampleJpegCache.size > SAMPLE_CACHE_MAX) {
     const oldest = sampleJpegCache.keys().next().value;
     if (!oldest) break;
@@ -156,15 +156,20 @@ function rememberSample(taskId: string, jpeg: Buffer, generation: number): void 
   }
 }
 
-export async function getCompressedSample(taskId: string, sampleStoredPath: string): Promise<Buffer> {
+export async function getCompressedSample(
+  taskId: string,
+  sampleStoredPath: string,
+  version = sampleStoredPath
+): Promise<Buffer> {
   const cached = sampleJpegCache.get(taskId);
-  if (cached) {
+  if (cached?.version === version) {
     sampleJpegCache.delete(taskId);
     sampleJpegCache.set(taskId, cached);
-    return cached;
+    return cached.jpeg;
   }
   const existing = sampleInFlight.get(taskId);
-  if (existing) return existing;
+  if (existing?.version === version) return existing.load;
+  if (existing || cached) evictSampleCache(taskId);
   const generation = sampleGeneration.get(taskId) || 0;
   const load = (async () => {
     const rawBuffer = await fs.readFile(sampleStoredPath);
@@ -173,14 +178,14 @@ export async function getCompressedSample(taskId: string, sampleStoredPath: stri
       .resize({ width: 768, withoutEnlargement: true })
       .jpeg({ quality: 75 })
       .toBuffer();
-    rememberSample(taskId, compressed, generation);
+    rememberSample(taskId, compressed, generation, version);
     return compressed;
   })();
-  sampleInFlight.set(taskId, load);
+  sampleInFlight.set(taskId, { load, version });
   try {
     return await load;
   } finally {
-    sampleInFlight.delete(taskId);
+    if (sampleInFlight.get(taskId)?.load === load) sampleInFlight.delete(taskId);
   }
 }
 
@@ -243,7 +248,7 @@ export function normalizeProofAnalysis(parsed: Partial<ProofAnalysis>): ProofAna
   }
   const matchedCommenter =
     typeof parsed.matched_commenter === 'string' ? parsed.matched_commenter.trim() : '';
-  const isSamePost = Boolean(parsed.is_same_post);
+  const isSamePost = parsed.is_same_post === true;
 
   let hasShared: boolean;
   if (screenType === 'shared_post') {
@@ -251,7 +256,7 @@ export function normalizeProofAnalysis(parsed: Partial<ProofAnalysis>): ProofAna
   } else if (screenType === 'original_post' || screenType === 'other') {
     hasShared = false;
   } else {
-    hasShared = Boolean(parsed.has_shared);
+    hasShared = parsed.has_shared === true;
   }
 
   let hasLiked: boolean;
@@ -262,7 +267,7 @@ export function normalizeProofAnalysis(parsed: Partial<ProofAnalysis>): ProofAna
   } else if (leftIcon === 'gray-outline' || leftIcon === 'not-visible') {
     hasLiked = false;
   } else {
-    hasLiked = Boolean(parsed.has_liked);
+    hasLiked = parsed.has_liked === true;
   }
 
   let hasCommented: boolean;
@@ -271,11 +276,11 @@ export function normalizeProofAnalysis(parsed: Partial<ProofAnalysis>): ProofAna
   } else if (typeof parsed.matched_commenter === 'string') {
     hasCommented = matchedCommenter.length > 0;
   } else {
-    hasCommented = Boolean(parsed.has_commented);
+    hasCommented = parsed.has_commented === true;
   }
 
   const isFacebookUi =
-    Boolean(parsed.is_facebook_ui) || (isSamePost && (hasLiked || hasCommented || hasShared));
+    parsed.is_facebook_ui === true || (isSamePost && (hasLiked || hasCommented || hasShared));
 
   return {
     is_facebook_ui: isFacebookUi,
@@ -471,10 +476,13 @@ export async function analyzeSamplePost(sampleJpeg: Buffer, model?: string): Pro
       ],
       model
     )) as Partial<SamplePostMeta>;
+    if (typeof parsed?.is_video_post !== 'boolean') {
+      throw new GeminiTransientError('gemini json', 'Gemini trả về loại bài không hợp lệ.');
+    }
     return {
       page_name: String(parsed.page_name || ''),
       caption_excerpt: String(parsed.caption_excerpt || ''),
-      is_video_post: Boolean(parsed.is_video_post),
+      is_video_post: parsed.is_video_post === true,
     };
   });
 }
@@ -508,6 +516,11 @@ export async function analyzeProofAgainstSample(params: {
       [jpegPart(params.sampleJpeg), jpegPart(params.proofJpeg), { text: prompt }],
       params.model
     )) as Partial<ProofAnalysis>;
+    for (const field of ['is_facebook_ui', 'is_same_post', 'has_liked', 'has_commented', 'has_shared'] as const) {
+      if (typeof parsed?.[field] !== 'boolean') {
+        throw new GeminiTransientError('gemini json', `Gemini trả về ${field} không hợp lệ.`);
+      }
+    }
     return normalizeProofAnalysis(parsed);
   });
 

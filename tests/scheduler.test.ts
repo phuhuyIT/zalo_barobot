@@ -5,6 +5,7 @@ import * as configModule from '../src/config';
 import * as storeModule from '../src/store';
 import { initTaskproofTables } from '../src/taskproof/records/store';
 import Database from 'better-sqlite3';
+import * as reports from '../src/taskproof/records/report';
 
 describe('Scheduler runDueJobs() reminders and failure alert', () => {
   let mockDb: Database.Database;
@@ -55,6 +56,32 @@ describe('Scheduler runDueJobs() reminders and failure alert', () => {
         },
       ],
     });
+  });
+
+  it('runs the next tick during a pending report and checks secondary recipients', async () => {
+    initTaskproofTables(mockDb);
+    storeModule.saveRuntimeConfigOverride('culi_duty', {
+      auto_send_time: '06:00', recipients: ['squad_culi', 'admin'],
+    });
+    storeModule.saveLastMessage('culi_duty', 'culi_group_id', 'm', '13/09/2026');
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    const report = vi.spyOn(reports, 'reportUnreportedCompletedTasks').mockImplementation(async () => {
+      await waiting;
+      return [];
+    });
+    const first = runDueJobs(new Date('2026-09-13T04:00:00+07:00'));
+    try {
+      await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+      const second = await runDueJobs(new Date('2026-09-13T06:10:00+07:00'));
+      expect(second.remindersRun).toContain('alert_failed_culi_duty');
+      expect(sentMessages.at(-1)?.text).toContain('admin');
+      expect(report).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      await first;
+      report.mockRestore();
+    }
   });
 
   it('does NOT trigger failure alert at 05:40 when auto_send_time is updated to 06:00', async () => {

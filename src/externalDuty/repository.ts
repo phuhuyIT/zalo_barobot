@@ -5,7 +5,7 @@
 
 import Database from 'better-sqlite3';
 import { getRecipientChatId } from '../config';
-import { getDatabase, getRecipient, safeJsonParse } from '../store';
+import { getDatabase, getRecipient, isRecipientDeleted, safeJsonParse } from '../store';
 import { ExternalDutyConfig, ExternalDutyReport, ExternalSquad } from './types';
 
 const initializedDbs = new WeakSet<Database.Database>();
@@ -126,6 +126,7 @@ export function isExternalDutyEnabled(database?: Database.Database): boolean {
 }
 
 export function resolvePartnerChatId(database?: Database.Database): string {
+  if (isRecipientDeleted('squad_partner', database)) return '';
   const config = getExternalDutyConfig(database);
   if (config.partnerChatId) return config.partnerChatId;
   try {

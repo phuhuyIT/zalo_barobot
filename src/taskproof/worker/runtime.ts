@@ -3,7 +3,7 @@
  *
  * Trạng thái login worker (Step 5): session trước, QR bất đồng bộ.
  * ensure-listening trả về ngay khi cần QR — webhook không chờ quét.
- * Step 6: /lienket — pending + tin nhóm tiếp theo (zca threadId).
+ * Step 6: /lienket — xác nhận bằng mã một lần trong nhóm.
  * Step 7: cache thành viên + /nhac (mention / @all).
  * Step 8: listen/stop — chỉ online khi có task liên kết mở, cửa pending, hoặc QR.
  * Task chưa liên kết không giữ worker. Timer DEADLINE_CHECK_INTERVAL_MS nhắc tự động.
@@ -57,7 +57,7 @@ import {
   ProofIngestDeps,
   ProofIngestResult,
 } from './proofIngest';
-import { clearAllHybridTimers, ingestAdminProof, releaseIdleHybridState } from './hybridIngest';
+import { clearAllHybridTimers, clearMissingTimersForTask, ingestAdminProof, releaseIdleHybridState } from './hybridIngest';
 import { downloadImageBytes } from './imageFetch';
 import { ScoreImagePair, setSiftArmed, stopImageMatcher, warmImageMatcher } from './imageMatch';
 import { prepareReportAttachments, ReportAlbumSubmissionInput } from './reportAlbum';
@@ -108,6 +108,7 @@ export interface RemindResult {
 
 export interface PendingLink {
   officialChatId: string;
+  challenge: string;
   expiresAt: number;
 }
 
@@ -521,7 +522,7 @@ export class WorkerRuntime {
         this.deps.postLinkResult({
           official_chat_id: officialChatId,
           ok: false,
-          error: 'hết hạn 2 phút, không thấy tin nhóm. Gõ /lienket rồi gửi ok.',
+          error: 'Mã liên kết hết hạn. Gõ /lienket rồi gửi mã mới vào nhóm.',
         })
       ).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -604,6 +605,7 @@ export class WorkerRuntime {
         reminderIntervalMs: getTaskproofSetting('reminder_interval_ms', db),
       });
       for (const task of due) {
+        if (this.scanInFlight.has(task.id)) continue;
         try {
           await this.deliverReminder(task.id, { forceRefresh: false, onlyWhenEmpty: true });
         } catch (err: unknown) {
@@ -622,7 +624,7 @@ export class WorkerRuntime {
 
   /**
    * Ảnh / tin zca-js. Nhóm chưa map → không chấm.
-   * Cửa /lienket A: tin nhóm không phải lệnh → lấy threadId.
+   * Cửa /lienket A: chỉ lấy threadId khi nội dung trùng mã xác nhận.
    * Ảnh hợp lệ: xếp hàng đối chiếu (không chặn listener).
    * Thẻ xem trước web (chat.link): không phải minh chứng.
    */
@@ -647,7 +649,8 @@ export class WorkerRuntime {
     }
 
     let linked = false;
-    if (this.hasPendingLink() && msg.isGroup && !isSlashCommand(msg.text)) {
+    if (this.hasPendingLink() && msg.isGroup && msg.threadId && !isExcluded &&
+        msg.text?.trim() === this.pendingLink?.challenge) {
       this.completePendingLink(msg.threadId, msg.displayName);
       linked = true;
     }
@@ -785,6 +788,7 @@ export class WorkerRuntime {
       proofDir: this.deps.getProofDir(),
       kickReport: this.deps.kickReport,
       excludeUids: getTaskproofExcludeUids(db),
+      isScanningTask: (taskId) => this.scanInFlight.has(taskId),
       hasPendingProofForMember: (zcaGroupId, uidFrom) =>
         this.hasPendingProofForMember(zcaGroupId, uidFrom),
       sendGroupMention: async (zcaGroupId, uid, displayName, text) => {
@@ -1082,24 +1086,17 @@ export class WorkerRuntime {
       },
       {
         ...deps,
-        runIngest: (image) =>
-          this.enqueueIngest(
-            () =>
-              ingestProofImage(db, image, deps, {
-                onlyTaskId: taskId,
-                ignoreProcessed: true,
-                skipIfAlreadySubmitted: true,
-              }),
-            this.memberUserKey(image.threadId, image.uidFrom)
-          ),
+        runIngest: (image, ingest) =>
+          this.enqueueIngest(ingest, this.memberUserKey(image.threadId, image.uidFrom)),
       }
     );
     const result: ScanHistoryResult = { ...summary, httpStatus: 200, task_id: taskId };
     await this.maybePostScanResult(replyChatId || prepared.task.official_chat_id, result);
     // After a successful scan, send a reminder to the group showing who hasn't submitted + post link
-    if (!result.closed && result.recorded > 0) {
+    if (!result.closed && result.scanned > 0) {
       try {
-        await this.deliverReminder(taskId, { forceRefresh: false });
+        const reminder = await this.deliverReminder(taskId, { forceRefresh: false });
+        if (reminder.reminded || reminder.kind === 'none') clearMissingTimersForTask(taskId);
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn('[TaskProofWorker] /quet auto-remind lỗi:', msg);
@@ -1341,7 +1338,8 @@ export class WorkerRuntime {
     } else {
       const submitted = (
         db
-          .prepare(`SELECT uid_from FROM submissions WHERE task_id = ?`)
+          .prepare(`SELECT uid_from FROM submissions
+                  WHERE task_id = ? AND (verdict IS NULL OR verdict != 'UNDO')`)
           .all(task.id) as Array<{ uid_from: string }>
       ).map((row) => row.uid_from);
       missing = computeMissing(members, submitted, exclude);
@@ -1527,12 +1525,13 @@ export class WorkerRuntime {
     const zca = (zcaGroupId || '').trim();
     if (!zca) {
       const expiresAt = this.deps.now() + this.deps.getLinkPendingMs();
-      this.pendingLink = { officialChatId: official, expiresAt };
+      const challenge = crypto.randomBytes(8).toString('hex');
+      this.pendingLink = { officialChatId: official, challenge, expiresAt };
       this.armPendingTimeout(official, this.deps.getLinkPendingMs());
       this.startMessageLoop();
       return {
         httpStatus: 200,
-        body: { success: true, pending: true, expires_at: expiresAt },
+        body: { success: true, pending: true, challenge, expires_at: expiresAt },
       };
     }
 
@@ -1689,14 +1688,6 @@ export class WorkerRuntime {
   }
 }
 
-function isSlashCommand(text: string): boolean {
-  const trimmed = (text || '').trim();
-  if (!trimmed) return false;
-  if (looksLikeTaskproofCommand(trimmed)) return true;
-  if (/^\/(gui|send|id|myid)\b/i.test(trimmed)) return true;
-  if (/^tuantra\b/i.test(trimmed)) return true;
-  return false;
-}
 
 let singleton: WorkerRuntime | null = null;
 

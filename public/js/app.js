@@ -306,7 +306,7 @@
             this.showToast('Đã gửi thành công lịch ' + key + ' cho ngày ' + (data.result?.lookupDate || '') + '!');
             await this.fetchSchedules();
           } else {
-            this.showToast(data.error || 'Gửi lịch thất bại', 'error');
+            this.showToast(data.error || 'Gửi lịch thất bại', data.status === 'partial' || data.status === 'held' ? 'warning' : 'error');
           }
         } catch (e) {
           this.showToast(e.message, 'error');
@@ -329,10 +329,9 @@
           const failed = results.filter((r) => !r.ok);
           if (failed.length === 0) {
             this.showToast('Đã kích hoạt gửi tất cả lịch thành công!');
-          } else if (failed.length < results.length) {
-            this.showToast(`Một số lịch gửi thất bại: ${failed.map((f) => f.key).join(', ')}`, 'warning');
           } else {
-            this.showToast(failed[0]?.error || 'Gửi tất cả lịch thất bại', 'error');
+            const details = failed.map((f) => f.key + ': ' + (f.error || 'Gửi thất bại')).join(' · ');
+            this.showToast(details, failed.length === results.length ? 'error' : 'warning');
           }
           await this.fetchSchedules();
         } catch (e) {
@@ -522,7 +521,7 @@
               })),
               schedules: data.schedules.map((sc) => ({
                 ...sc,
-                sheetTab: sc.effectiveTab || sc.defaultTab || '',
+                sheetTab: sc.sheetTabOverride || '',
                 autoSendTime: sc.effectiveSendTime || '',
                 enabled: sc.effectiveEnabled,
                 sendNextDay: sc.effectiveSendNextDay,

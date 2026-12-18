@@ -381,7 +381,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
       expect(parsed.ok).toBe(true);
       if (parsed.ok && parsed.command === 'task') {
         expect(parsed.fields.caption).toBe('hi typed by hand');
-        expect(parsed.fields.needsSampleImage).toBe(false);
+        expect(parsed.fields.needsSampleImage).toBe(true);
         expect(parsed.fields.deadlineUtcMs).toBeNull();
       }
     });
@@ -600,14 +600,21 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
       const sendMessage = vi.fn().mockResolvedValue({ messageId: 'm' });
       const insertTask = vi.fn().mockReturnValue(createdTask());
       const ensureListening = vi.fn().mockResolvedValue({ status: 200, state: 'listening', raw: {} });
-      const handledTask = await handleTaskproofCommand(adminMessage(TASK_BASE), {
+      const deps = {
         sendMessage,
         insertTask,
         ensureListening,
         getAdminChatId: () => ADMIN,
         listLinkedGroups: () => ONE_GROUP,
-      });
-      expect(handledTask).toBe(true);
+        downloadSampleImage: async () => SAMPLE_PNG,
+      };
+      expect(await handleTaskproofCommand(adminMessage(TASK_BASE), deps)).toBe(true);
+      expect(insertTask).not.toHaveBeenCalled();
+      await handleTaskproofCommand(adminMessage('', { photo: 'https://example.com/sample.png' }), deps);
+      expect(insertTask).not.toHaveBeenCalled();
+      sendMessage.mockClear();
+      await handleTaskproofCommand(adminMessage('1'), deps);
+      expect(insertTask.mock.calls[0][0].referenceText).toBe('Bao cao tuan');
       expect(insertTask).toHaveBeenCalledOnce();
       expect(insertTask.mock.calls[0][0].officialChatId).toBe('group_task');
       expect(ensureListening).toHaveBeenCalledWith('uuid-1');
@@ -642,7 +649,7 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
     it('keeps the /task row and does not fail silently when the worker is down', async () => {
       const sendMessage = vi.fn().mockResolvedValue({});
       const insertTask = vi.fn().mockReturnValue(createdTask({ id: 'uuid-3', short_code: 'DWN001' }));
-      await handleTaskproofCommand(adminMessage(TASK_BASE), {
+      const deps = {
         sendMessage,
         insertTask,
         getAdminChatId: () => ADMIN,
@@ -650,7 +657,11 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
         ensureListening: async () => {
           throw new Error('fetch failed');
         },
-      });
+        downloadSampleImage: async () => SAMPLE_PNG,
+      };
+      await handleTaskproofCommand(adminMessage(TASK_BASE, { photo: 'https://example.com/sample.png' }), deps);
+      sendMessage.mockClear();
+      await handleTaskproofCommand(adminMessage('1'), deps);
       expect(insertTask).toHaveBeenCalledOnce();
       const adminReply = sendMessage.mock.calls.find((call) => call[0] === ADMIN)?.[1] as string;
       expect(adminReply).toContain('Đã tạo task DWN001');
@@ -750,7 +761,8 @@ Link: https://www.facebook.com/share/v/1FS7f9MknZ/`,
         { official_chat_id: 'group_a', zca_group_id: 'zca-a', display_name: 'Nhóm A' },
         { official_chat_id: 'group_b', zca_group_id: 'zca-b', display_name: 'Nhóm B' },
       ];
-      await handleTaskproofCommand(adminMessage(TASK_BASE), {
+      await handleTaskproofCommand(adminMessage(TASK_BASE, { photo: 'https://example.com/sample.png' }), {
+        downloadSampleImage: async () => SAMPLE_PNG,
         sendMessage,
         insertTask,
         ensureListening: async () => ({ status: 200, state: 'listening', raw: {} }),

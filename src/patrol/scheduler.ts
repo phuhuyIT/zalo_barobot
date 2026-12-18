@@ -8,7 +8,7 @@ import {
   listPatrolReporterStatuses,
   updatePatrolReporterReminder,
 } from './repository';
-import { getSquad1LeaderUserId, getPatrolGroupId, getSiteReporterIds } from './service';
+import { getSiteReporterIds } from './service';
 
 export { reminderSlotForNow } from '../sheets/dateUtils';
 
@@ -111,7 +111,7 @@ async function deliverPatrolReminderTarget(params: {
 
   try {
     console.log(
-      `[Patrol] Đang gửi nhắc nhở #${nextReminderCount} tới ${params.recipientChatId} cho ${params.targetLabel} lúc ${params.slotTime} (kiểm tra ${params.currentTime})...`
+      `[Patrol] Đang gửi nhắc nhở #${nextReminderCount} cho ${params.targetLabel} lúc ${params.slotTime} (kiểm tra ${params.currentTime})...`
     );
     await params.zalo.sendMessage(params.recipientChatId, reminderMessage);
     params.persistMark(nextReminderCount);
@@ -158,26 +158,6 @@ export async function runPatrolReminders(
   let sites = getPatrolSiteConfigs(options?.database).filter((s) => s.enabled);
   if (options?.targetSiteKey) {
     sites = sites.filter((s) => s.siteKey === options.targetSiteKey);
-  }
-
-  // Fallback nếu chưa có site nào trong DB
-  if (sites.length === 0) {
-    const s1Leader = getSquad1LeaderUserId();
-    const s1Group = getPatrolGroupId();
-    if (s1Leader || s1Group) {
-      sites = [
-        {
-          siteKey: 'site_1',
-          displayName: 'Trụ sở 1 (Tân Phước Khánh)',
-          leaderUserId: s1Leader,
-          chatId: s1Group,
-          mergeWithSheet: true,
-          reminderTimes: DEFAULT_REMINDER_SCHEDULE_TIMES,
-          maxReminders: DEFAULT_MAX_REMINDERS,
-          enabled: true,
-        },
-      ];
-    }
   }
 
   const siteResults: Array<{
@@ -251,10 +231,7 @@ export async function runPatrolReminders(
     }
 
     const status = getPatrolDailyStatus(todayDmy, site.siteKey, options?.database);
-    const recipientChatId =
-      site.leaderUserId ||
-      site.chatId ||
-      (site.siteKey === 'site_1' ? getSquad1LeaderUserId() || getPatrolGroupId() : '');
+    const recipientChatId = site.leaderUserId || site.chatId;
 
     if (!recipientChatId) {
       console.warn(

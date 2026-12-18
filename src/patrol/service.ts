@@ -6,6 +6,7 @@ import {
   getPatrolDailyStatus,
   getAllPatrolDailyStatusForDate,
   savePatrolSubmission,
+  releaseFailedPatrolMessage,
   getPatrolMembers,
   getPatrolSiteConfigs,
   getPatrolSummaryStatus,
@@ -23,7 +24,7 @@ import {
   PatrolSiteConfig,
 } from './types';
 import { getRecipientChatId, getConfig } from '../config';
-import { getRecipient } from '../store';
+import { getRecipient, isRecipientDeleted } from '../store';
 
 export interface SitePatrolDisplayData {
   siteKey: string;
@@ -36,29 +37,6 @@ export interface SitePatrolDisplayData {
 }
 
 /**
- * Lấy cấu hình User ID của Tiểu đội trưởng 1.
- */
-export function getSquad1LeaderUserId(): string {
-  return (
-    process.env.TIUDOI_1_LEADER_USER_ID ||
-    process.env.TIEU_DOI_1_LEADER_USER_ID ||
-    process.env.SQUAD_1_LEADER_USER_ID ||
-    ''
-  ).trim();
-}
-
-/**
- * Lấy cấu hình Chat ID của nhóm đi tuần (PATROL_GROUP_ID).
- */
-export function getPatrolGroupId(): string {
-  return (
-    process.env.PATROL_GROUP_ID ||
-    process.env.PATROL_CHAT_ID ||
-    ''
-  ).trim();
-}
-
-/**
  * Lấy Chat ID của Trung đội trưởng nhận báo cáo.
  * Ưu tiên:
  * 1. Bảng recipients trong SQLite DB (được cấu hình qua Web UI)
@@ -66,7 +44,7 @@ export function getPatrolGroupId(): string {
  * 3. File config YAML
  */
 export function getPlatoonLeaderChatId(database?: Database.Database): string {
-  // 1. Ưu tiên tra cứu từ recipients trong DB SQLite
+  if (isRecipientDeleted('platoon_leader', database)) return '';
   try {
     const recipient = getRecipient('platoon_leader', database);
     if (recipient && recipient.chat_id && recipient.chat_id.trim()) {
@@ -87,14 +65,6 @@ export function getPlatoonLeaderChatId(database?: Database.Database): string {
   } catch {}
 
   return '';
-}
-
-/**
- * Kiểm tra xem 2 mảng chuỗi có giống hệt nhau không.
- */
-function areArraysEqual(arr1: string[], arr2: string[]): boolean {
-  if (arr1.length !== arr2.length) return false;
-  return arr1.every((val, idx) => val === arr2[idx]);
 }
 
 /**
@@ -384,18 +354,6 @@ export function groupPatrolTasksIntoShifts(
 }
 
 /**
- * User ID người báo cáo thứ hai của Trụ sở 1, từ biến môi trường.
- * Dùng khi cột trong SQLite còn trống.
- */
-export function getSite1SecondLeaderUserId(): string {
-  return (
-    process.env.SITE_1_LEADER_2_USER_ID ||
-    process.env.TIUDOI_1_LEADER_2_USER_ID ||
-    ''
-  ).trim();
-}
-
-/**
  * Những người được phép gửi lịch của một site.
  * Trụ sở 1 có thể có hai người. Trụ sở 2 luôn một người.
  */
@@ -404,7 +362,7 @@ export function getSiteReporterIds(site: PatrolSiteConfig): string[] {
   const primary = (site.leaderUserId || '').trim();
   if (primary) ids.push(primary);
   if (site.siteKey === 'site_1') {
-    const second = (site.leaderUserId2 || getSite1SecondLeaderUserId()).trim();
+    const second = (site.leaderUserId2 || '').trim();
     if (second && !ids.includes(second)) ids.push(second);
   }
   return ids;
@@ -547,7 +505,7 @@ async function warnPatrolAdmin(zalo: ZaloClient, message: string): Promise<void>
     const adminChatId = getRecipientChatId('admin', config);
     if (!adminChatId) return;
     await zalo.sendMessage(adminChatId, message);
-    console.log(`[Patrol] Đã gửi cảnh báo tới Admin (${adminChatId}).`);
+    console.log('[Patrol] Đã gửi cảnh báo tới Admin.');
   } catch (adminErr: unknown) {
     const messageText = adminErr instanceof Error ? adminErr.message : String(adminErr);
     console.error('[Patrol] Lỗi gửi cảnh báo tới Admin:', messageText);
@@ -587,10 +545,6 @@ async function resolveMergedShifts(
     try {
       console.log(`[Patrol] Đang tải lịch đi tuần từ Google Sheets ngày ${todayDmy}...`);
       mySquadTasks = await fetchMySquadPatrolTasks(todayDmy);
-      console.log(
-        `[Patrol] Lịch Google Sheets giải quyết thành công (${mySquadTasks.length} ca):`,
-        mySquadTasks.map((t) => `${t.taskName}: ${t.assignee}`).join(', ')
-      );
     } catch (sheetErr: unknown) {
       const messageText = sheetErr instanceof Error ? sheetErr.message : String(sheetErr);
       console.error('[Patrol] PATROL SUMMARY FAILED');
@@ -662,42 +616,7 @@ export function resolveSiteForCommand(
 } {
   const configs = getPatrolSiteConfigs(database).filter((s) => s.enabled);
 
-  // 1. Tìm site mà senderId trùng người báo cáo (Trụ sở 1 có thể có hai người)
-  let matchedSite = configs.find((s) => getSiteReporterIds(s).includes(senderId)) || null;
-
-  // Fallback: nếu chưa cấu hình trong DB, kiểm tra env vars cho site_1
-  if (!matchedSite) {
-    const s1Leader = getSquad1LeaderUserId();
-    const s1Second = getSite1SecondLeaderUserId();
-    const s2Leader = (process.env.SITE_2_LEADER_USER_ID || '').trim();
-
-    if ((s1Leader && senderId === s1Leader) || (s1Second && senderId === s1Second)) {
-      matchedSite = configs.find((s) => s.siteKey === 'site_1') || {
-        siteKey: 'site_1',
-        displayName: 'Trụ sở 1 (Tân Phước Khánh)',
-        leaderUserId: s1Leader,
-        leaderUserId2: s1Second,
-        chatId: getPatrolGroupId(),
-        mergeWithSheet: true,
-        reminderTimes: ['06:30', '06:35', '06:40'],
-        maxReminders: 3,
-        enabled: true,
-      };
-    } else if (s2Leader && senderId === s2Leader) {
-      matchedSite = configs.find((s) => s.siteKey === 'site_2') || {
-        siteKey: 'site_2',
-        displayName: 'Trụ sở 2 (Thạnh Hội)',
-        leaderUserId: s2Leader,
-        chatId: (process.env.SITE_2_PATROL_GROUP_ID || '').trim(),
-        mergeWithSheet: false,
-        reminderTimes: ['06:30', '06:35', '06:40'],
-        maxReminders: 3,
-        enabled: true,
-      };
-    }
-  }
-
-  // 2. Nếu senderId không khớp bất kỳ site nào -> Không được ủy quyền
+  const matchedSite = configs.find((s) => getSiteReporterIds(s).includes(senderId)) || null;
   if (!matchedSite) {
     return {
       matchedSite: null,
@@ -707,17 +626,9 @@ export function resolveSiteForCommand(
     };
   }
 
-  // 3. Kiểm tra group / chat
-  // Hợp lệ nếu là chat riêng trực tiếp tới bot (chatId === senderId) hoặc trùng nhóm tuần tra của site (hoặc PATROL_GROUP_ID)
   const isDirectChat = Boolean(chatId && chatId === senderId);
   const isSiteGroup = Boolean(matchedSite.chatId && chatId === matchedSite.chatId);
-  const isGlobalPatrolGroup = Boolean(getPatrolGroupId() && chatId === getPatrolGroupId());
-
-  const isAuthorizedChat =
-    isDirectChat ||
-    isSiteGroup ||
-    (!matchedSite.chatId && !getPatrolGroupId()) ||
-    (matchedSite.siteKey === 'site_1' && isGlobalPatrolGroup);
+  const isAuthorizedChat = isDirectChat || isSiteGroup;
 
   return {
     matchedSite,
@@ -750,7 +661,6 @@ export async function handlePatrolCommand(
     return { handled: false, success: false };
   }
 
-  console.log(`[Patrol] Nhận lệnh "${text}" từ sender_id: ${senderId} trong chat_id: ${chatId}`);
 
   const zalo = options?.zaloClient || getSharedZaloClient();
   const platoonLeaderId = getPlatoonLeaderChatId(options?.database);
@@ -763,7 +673,7 @@ export async function handlePatrolCommand(
   );
 
   if (!isAuthorizedSender || !matchedSite) {
-    console.warn(`[Patrol] BỎ QUA: Người gửi "${senderId}" không được ủy quyền cho bất kỳ site nào.`);
+    console.warn('[Patrol] Người gửi không được ủy quyền.');
     return {
       handled: true,
       success: false,
@@ -773,7 +683,7 @@ export async function handlePatrolCommand(
   }
 
   if (!isAuthorizedChat) {
-    console.warn(`[Patrol] BỎ QUA: Chat/Nhóm "${chatId}" không hợp lệ đối với ${matchedSite.siteKey}.`);
+    console.warn('[Patrol] Nhóm không được ủy quyền.');
     return {
       handled: true,
       success: false,
@@ -798,7 +708,6 @@ export async function handlePatrolCommand(
       ? getPatrolReporterStatus(todayDmy, matchedSite.siteKey, senderId, options?.database)
       : currentDailyStatus;
     if (duplicateSource?.messageId === messageId && duplicateSource.submitted) {
-      console.log(`[Patrol] Bỏ qua messageId trùng lặp đã xử lý trước đó: ${messageId}`);
       return {
         handled: true,
         success: true,
@@ -819,7 +728,7 @@ export async function handlePatrolCommand(
   });
 
   if (!parseResult.isValid) {
-    console.warn(`[Patrol] Cú pháp không hợp lệ: ${parseResult.error}`);
+    console.warn('[Patrol] Cú pháp không hợp lệ.');
 
     try {
       const errorMsg = `⚠️ ${parseResult.error}`;
@@ -874,7 +783,7 @@ export async function handlePatrolCommand(
 
     if (pendingIds.length > 0) {
       console.log(
-        `[Patrol] ${matchedSite.displayName} đã nhận lịch của ${senderId}. Còn chờ ${pendingIds.length} người báo cáo nữa.`
+        `[Patrol] ${matchedSite.displayName} đã nhận lịch. Còn chờ ${pendingIds.length} người báo cáo nữa.`
       );
       if (isDirectChat) {
         try {
@@ -967,12 +876,6 @@ export async function handlePatrolCommand(
   const mergedMembers = merged.members;
   const effectiveNoPatrol = reportIsNoPatrol;
 
-  // 7. Kiểm tra xem lịch của site có thay đổi so với lần nộp trước không
-  const isScheduleChanged =
-    !currentDailyStatus?.submitted ||
-    currentDailyStatus?.hasPatrol !== !effectiveNoPatrol ||
-    !areArraysEqual(currentDailyStatus.selectedMembers, mergedMembers);
-
   // 8. Lưu trạng thái nộp vào SQLite
   savePatrolSubmission(
     {
@@ -1048,38 +951,34 @@ export async function handlePatrolCommand(
 
   // ĐÃ ĐỦ CẢ 2 SITE -> Xây dựng và gửi báo cáo tổng hợp
   const summaryStatus = getPatrolSummaryStatus(todayDmy, options?.database);
-  const shouldSendSummary = !summaryStatus?.summarySent || isScheduleChanged;
+  const sitesData: SitePatrolDisplayData[] = allConfiguredSites.map((site) => {
+    const st = allDailyStatuses.find((x) => x.siteKey === site.siteKey);
+    return {
+      siteKey: site.siteKey,
+      displayName: site.displayName,
+      hasPatrol: st ? st.hasPatrol : true,
+      isMultiShift: Boolean(st && st.shifts && st.shifts.length > 1),
+      shifts: st?.shifts || [],
+    };
+  });
 
-  if (shouldSendSummary) {
-    const sitesData: SitePatrolDisplayData[] = allConfiguredSites.map((site) => {
-      const st = allDailyStatuses.find((x) => x.siteKey === site.siteKey);
-      return {
-        siteKey: site.siteKey,
-        displayName: site.displayName,
-        hasPatrol: st ? st.hasPatrol : true,
-        isMultiShift: Boolean(st && st.shifts && st.shifts.length > 1),
-        shifts: st?.shifts || [],
-      };
-    });
+  const combinedMessage = formatTwoSitesPatrolMessage(todayDmy, sitesData);
 
-    const combinedMessage = formatTwoSitesPatrolMessage(todayDmy, sitesData);
+  if (!summaryStatus?.summarySent || summaryStatus.lastContent !== combinedMessage) {
 
     if (platoonLeaderId) {
-      console.log(`[Patrol] Đang gửi lịch tổng hợp 2 site tới Trung đội trưởng (${platoonLeaderId})...`);
       try {
-        // Quản lý tin nhắn cũ (F4): xóa tin nhắn cũ trước đó nếu có
+        const sentRes = await zalo.sendMessage(platoonLeaderId, combinedMessage);
         const oldSummaryMessageId = summaryStatus?.messageId;
         if (oldSummaryMessageId) {
           try {
             await zalo.deleteMessage(platoonLeaderId, oldSummaryMessageId);
-            console.log(`[Patrol] Đã xóa tin nhắn tổng hợp cũ: ${oldSummaryMessageId}`);
           } catch (delErr: unknown) {
             const msg = delErr instanceof Error ? delErr.message : String(delErr);
-            console.warn('[Patrol] Không thể xóa tin nhắn cũ (tiếp tục gửi mới):', msg);
+            console.warn('[Patrol] Không thể xóa tin nhắn cũ:', msg);
           }
         }
 
-        const sentRes = await zalo.sendMessage(platoonLeaderId, combinedMessage);
         summarySent = true;
         console.log(`[Patrol] Đã gửi thành công lịch tổng hợp tới Trung đội trưởng.`);
 
@@ -1096,6 +995,9 @@ export async function handlePatrolCommand(
       } catch (sendErr: unknown) {
         const msg = sendErr instanceof Error ? sendErr.message : String(sendErr);
         console.error(`[Patrol] Lỗi gửi tới Trung đội trưởng:`, msg);
+        if (messageId) {
+          releaseFailedPatrolMessage(todayDmy, matchedSite.siteKey, senderId, messageId, options?.database);
+        }
         return {
           handled: true,
           success: false,

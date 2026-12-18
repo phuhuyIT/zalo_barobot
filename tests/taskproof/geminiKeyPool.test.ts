@@ -25,6 +25,27 @@ describe('Gemini API key rotation', () => {
   const prevKey1 = process.env.GEMINI_API_KEY_1;
   const prevKey2 = process.env.GEMINI_API_KEY_2;
 
+  it('retries string booleans instead of accepting a false match as truthy', async () => {
+    process.env.GEMINI_API_KEY = 'dummy';
+    delete process.env.GEMINI_API_KEYS;
+    _resetGeminiKeyPoolForTests();
+    const analysis = {
+      is_facebook_ui: true, is_same_post: false, has_liked: false, has_commented: false, has_shared: false,
+    };
+    const reply = (value: unknown) => Response.json({
+      candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }],
+    });
+    const request = vi.fn()
+      .mockResolvedValueOnce(reply({ ...analysis, is_same_post: 'false', has_liked: 'false' }))
+      .mockResolvedValueOnce(reply(analysis));
+    vi.stubGlobal('fetch', request);
+    const result = await analyzeProofAgainstSample({
+      sampleJpeg: Buffer.from('sample'), proofJpeg: Buffer.from('proof'), postType: 'image', referenceText: 'caption',
+    });
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject(analysis);
+  });
+
   afterEach(() => {
     _resetGeminiKeyPoolForTests();
     vi.restoreAllMocks();

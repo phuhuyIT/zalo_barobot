@@ -7,7 +7,7 @@ import { webRouter } from '../src/channels/web';
 import * as storeModule from '../src/store';
 import * as configModule from '../src/config';
 import * as sheetsModule from '../src/sheets';
-
+import * as scheduleModule from '../src/core/sendSchedule';
 describe('Web API Endpoints (F12 & F13)', () => {
   let server: Server;
   let baseUrl: string;
@@ -81,6 +81,35 @@ describe('Web API Endpoints (F12 & F13)', () => {
       server.close(() => resolve());
     });
     mockDb.close();
+  });
+
+  it('distinguishes a hold, partial delivery, and full delivery', async () => {
+    const send = vi.spyOn(scheduleModule, 'sendSchedule');
+    const success = { recipientKey: 'group_main', chatId: 'a', oldMessageDeleted: false, success: true };
+    const failure = { ...success, recipientKey: 'admin', success: false };
+    const base = { scheduleKey: 'main_duty', label: 'Main', lookupDate: '01/09/2026' };
+    try {
+      for (const [status, results] of [
+        ['held', []], ['failed', [failure]], ['partial', [success, failure]], ['sent', [success]],
+      ] as const) {
+        send.mockResolvedValueOnce({ ...base, held: status === 'held', results: [...results] });
+        const response = await fetch(baseUrl + '/api/schedules/main_duty/send', { method: 'POST' });
+        expect(await response.json()).toMatchObject({ status, success: status === 'sent' });
+      }
+    } finally {
+      send.mockRestore();
+    }
+  });
+
+  it('keeps squad tabs independent of schedule overrides and resets inheritance', async () => {
+    storeModule.saveRuntimeConfigOverride('main', { sheet_tab_gate_duty: 'Squad' });
+    storeModule.saveRuntimeConfigOverride('main_duty', { sheet_tab_gate_duty: 'Special' });
+    const config = async () => (await fetch(baseUrl + '/api/config')).json();
+    const data = await config();
+    expect(data.squads[0].effectiveTab).toBe('Squad');
+    expect(data.schedules[0]).toMatchObject({ effectiveTab: 'Special', sheetTabOverride: 'Special' });
+    storeModule.saveRuntimeConfigOverride('main_duty', { sheet_tab_gate_duty: '' });
+    expect((await config()).schedules[0]).toMatchObject({ effectiveTab: 'Squad', sheetTabOverride: '' });
   });
 
   describe('F12: Recipient Management API', () => {
@@ -181,6 +210,9 @@ describe('Web API Endpoints (F12 & F13)', () => {
       const delData = await delRes.json();
       expect(delData.success).toBe(true);
       expect(delData.affectedSchedules).toContain('main_duty');
+      expect(delData.affectedSchedules).toContain('leave_stats');
+      expect(scheduleModule.getEffectiveScheduleConfig('leave_stats').effectiveRecipients).toEqual([]);
+      expect(configModule.getRecipientChatId('group_main')).toBe('');
 
       // Verify recipient is gone from store
       expect(storeModule.getRecipient('group_main', mockDb)).toBeNull();

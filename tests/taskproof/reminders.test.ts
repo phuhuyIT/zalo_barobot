@@ -719,7 +719,10 @@ describe('task-proof reminders (Step 7)', () => {
       const result = await runtime.remind('t1');
       expect(result).toMatchObject({ reminded: false, kind: 'none', missing_count: 0 });
       expect(sendGroupMessage).not.toHaveBeenCalled();
-      db.close();
+    db.prepare("UPDATE submissions SET verdict = 'UNDO' WHERE uid_from = 'u2'").run();
+    expect(await runtime.remind('t1')).toMatchObject({ reminded: true, missing_count: 1 });
+    expect(sendGroupMessage).toHaveBeenCalledOnce();
+    db.close();
     });
 
     it('hybrid still reminds a member who sent a proof but has not finished every action', async () => {

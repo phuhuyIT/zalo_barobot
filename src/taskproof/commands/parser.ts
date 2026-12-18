@@ -311,7 +311,7 @@ function parseTaskFields(rest: string, inbound: WebhookInbound): ParseCommandRes
         caption: labeledCaption,
         requiredCount: soLuong.value,
         deadlineUtcMs: deadline.value,
-        needsSampleImage: false,
+        needsSampleImage: true,
       },
       false
     );

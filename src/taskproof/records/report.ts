@@ -210,16 +210,18 @@ async function notifyAdminReported(
   adminChatId: string,
   task: UnreportedTask,
   sendMessage: (chatId: string, text: string) => Promise<unknown>
-): Promise<void> {
+): Promise<boolean> {
   if (!adminChatId) {
     console.warn(`[TaskProof] Không có admin_official_chat_id, bỏ qua báo đã báo cáo ${task.short_code}.`);
-    return;
+    return false;
   }
   try {
     await sendMessage(adminChatId, formatAdminReportedNotice(task.short_code));
+    return true;
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error(`[TaskProof] Không báo được admin task ${task.short_code}:`, msg);
+    return false;
   }
 }
 
@@ -308,9 +310,19 @@ async function sendTaskCompletionReportOnce(
         error: 'no admin chat id',
       };
     }
+    if (!(await notifyAdminReported(adminChatId, task, sendMessage))) {
+      return {
+        taskId: task.id,
+        shortCode: task.short_code,
+        reported: false,
+        photosSent: 0,
+        photosSkipped: 0,
+        destination: null,
+        error: 'admin notification failed',
+      };
+    }
     const marked = markReported(db, task.id, now(), proofDir);
     if (!marked) return alreadyReportedResult(task);
-    await notifyAdminReported(adminChatId, task, sendMessage);
     return {
       taskId: task.id,
       shortCode: task.short_code,

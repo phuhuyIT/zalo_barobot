@@ -67,6 +67,33 @@ describe('Patrol Feature Tests (Mục 30: Tests 1 - 16)', () => {
     mockDb.close();
   });
 
+  it('does not restore replaced or disabled leaders from the environment', async () => {
+    const command = { text: 'tuantra A', chatId: patrolGroupId, senderId: squad1LeaderId };
+    const opts = { database: mockDb, zaloClient: new ZaloClient('dummy_token') };
+    savePatrolSiteConfig({ siteKey: 'site_1', leaderUserId: 'replacement' }, mockDb);
+    expect((await handlePatrolCommand(command, opts)).ignoredReason).toBe('unauthorized_sender');
+    savePatrolSiteConfig({ siteKey: 'site_1', leaderUserId: squad1LeaderId, enabled: false }, mockDb);
+    expect((await handlePatrolCommand(command, opts)).ignoredReason).toBe('unauthorized_sender');
+  });
+
+  it('retries an updated summary after failure with the same message id', async () => {
+    const zaloClient = new ZaloClient('dummy_token');
+    const send = vi.spyOn(zaloClient, 'sendMessage').mockResolvedValue({ messageId: 'ok', raw: {} });
+    const remove = vi.spyOn(zaloClient, 'deleteMessage').mockResolvedValue(true);
+    const opts = {
+      database: mockDb, zaloClient,
+      mockMySquadTasks: [{ taskName: 'Đi tuần', assignee: 'Phạm Hoàng Phúc', subTask: 'Ca 1' }],
+    };
+    const first = { text: 'tuantra Nguyen Van A', senderId: squad1LeaderId, chatId: patrolGroupId, messageId: 'first' };
+    expect((await handlePatrolCommand(first, opts)).summarySent).toBe(true);
+    const updated = { ...first, text: 'tuantra Tran Van B', messageId: 'update' };
+    send.mockRejectedValueOnce(new Error('offline'));
+    expect((await handlePatrolCommand(updated, opts)).success).toBe(false);
+    expect(remove).not.toHaveBeenCalled();
+    expect((await handlePatrolCommand(updated, opts)).summarySent).toBe(true);
+    expect(remove).toHaveBeenCalledOnce();
+  });
+
   describe('Command Parser (Tests 1 - 4)', () => {
     it('Test 1: tuantra Nguyen Van A -> valid', () => {
       const roster = getPatrolMembers(mockDb);

@@ -9,8 +9,6 @@ import { listExternalDutyReports } from './repository';
 import { ExternalDutyReport, ExternalSquad, ShiftColumn } from './types';
 import Database from 'better-sqlite3';
 
-export const MAIN_SEND_TIME = '20:00';
-export const CULI_SEND_TIME = '19:30';
 
 export function addDaysDMY(dmy: string, days: number): string {
   const parsed = parseDMYToDate(dmy);
@@ -31,9 +29,6 @@ export function minutesOf(timeHM: string): number {
   return (Number(h) || 0) * 60 + (Number(m) || 0);
 }
 
-export function sendTimeForSquad(squad: ExternalSquad): string {
-  return squad === 'main' ? MAIN_SEND_TIME : CULI_SEND_TIME;
-}
 
 function caFromLabel(label: string): number | null {
   const match = label.match(/^ca\s*(\d+)\b/i);

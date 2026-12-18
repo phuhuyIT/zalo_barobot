@@ -32,7 +32,7 @@ import {
   setSiftArmed,
 } from './imageMatch';
 import { observeMember, stripMemberId } from './memberCache';
-import { proofJpegPath } from '../records/proofPath';
+import { proofJpegPath, sampleFileVersion } from '../records/proofPath';
 import { loadSession, ZcaCredentials } from './session';
 
 const ORIGIN_COL_CACHE = new WeakMap<Database.Database, boolean>();
@@ -64,6 +64,7 @@ export interface ProofIngestDeps {
     text: string
   ) => Promise<void>;
   hasPendingProofForMember?: (zcaGroupId: string, uidFrom: string) => boolean;
+  isScanningTask?: (taskId: string) => boolean;
   onRetryableError?: (info: {
     reason: 'fetch_failed' | 'image_match_failed';
     retryAfterMs?: number;
@@ -347,8 +348,14 @@ export async function ingestProofImage(
   }
   noteJobRecovered('download');
 
+  const versions = new Map<string, string>();
   const candidates: ImageMatchCandidate[] = listOpenCandidates(db, zcaGroupId, opts.onlyTaskId)
-    .filter((row) => fs.existsSync(row.reference_path))
+    .filter((row) => {
+      const version = sampleFileVersion(row.reference_path);
+      if (!version) return false;
+      versions.set(row.id, version);
+      return true;
+    })
     .map((row) => ({
       id: row.id,
       createdAt: row.created_at,
@@ -382,59 +389,59 @@ export async function ingestProofImage(
     return { outcome: 'discarded', reason: 'below_threshold' };
   }
 
-  const existing = findExistingSubmission(db, winner.candidate.id, uidFrom);
-  if (existing?.proof_origin === 'sample') {
-    claimProcessedMessage(db, zcaGroupId, msgId, now());
-    console.log(
-      `[TaskProofWorker] Giữ ảnh mẫu, bỏ qua ảnh sau msg=${msgId} uid=${uidFrom}`
-    );
-    return { outcome: 'skipped', reason: 'already_submitted' };
-  }
-  const submissionId = existing?.id || newId();
-  const storedPath = writeProofFile(proofDir, winner.candidate.id, submissionId, downloaded.buffer);
-  upsertSubmission(db, {
-    id: submissionId,
-    taskId: winner.candidate.id,
-    uidFrom,
-    displayName: image.displayName || uidFrom,
-    imageUrl: downloaded.sourceUrl,
-    storedPath,
-    matchScore: winner.result.score,
-    createdAt: now(),
-  });
-  claimProcessedMessage(db, zcaGroupId, msgId, now());
-
-  const closed = closeTaskIfQuotaReached(db, winner.candidate.id);
-  const taskRow = db
-    .prepare(`SELECT short_code FROM tasks WHERE id = ?`)
-    .get(winner.candidate.id) as { short_code: string } | undefined;
-  console.log(
-    `[TaskProofWorker] Ghi minh chứng ${taskRow?.short_code || winner.candidate.id} score=${winner.result.score} uid=${uidFrom} bytes=${downloaded.buffer.length}`
-  );
-
-  if (closed) {
-    console.log(
-      `[TaskProofWorker] Task ${taskRow?.short_code || winner.candidate.id} đủ quota → completed.`
-    );
+  const { candidate, result } = winner;
+  const saved = db.transaction((): ProofIngestResult => {
+    const current = listOpenCandidates(db, zcaGroupId, candidate.id)[0];
+    if (!current || current.reference_path !== candidate.referencePath ||
+        sampleFileVersion(current.reference_path) !== versions.get(candidate.id)) {
+      return { outcome: 'skipped', reason: 'task_not_open' };
+    }
+    const claimed = claimProcessedMessage(db, zcaGroupId, msgId, now());
+    if (!opts.ignoreProcessed && !claimed) {
+      return { outcome: 'skipped', reason: 'already_processed' };
+    }
+    const existing = findExistingSubmission(db, candidate.id, uidFrom);
+    if (existing && (existing.proof_origin === 'sample' || opts.skipIfAlreadySubmitted)) {
+      return { outcome: 'skipped', reason: 'already_submitted' };
+    }
+    const submissionId = existing?.id || newId();
+    const storedPath = proofJpegPath(proofDir, candidate.id, submissionId);
+    upsertSubmission(db, {
+      id: submissionId,
+      taskId: candidate.id,
+      uidFrom,
+      displayName: image.displayName || uidFrom,
+      imageUrl: downloaded.sourceUrl,
+      storedPath,
+      matchScore: result.score,
+      createdAt: now(),
+    });
+    const closed = closeTaskIfQuotaReached(db, candidate.id);
+    writeProofFile(proofDir, candidate.id, submissionId, downloaded.buffer);
+    return {
+      outcome: 'recorded',
+      taskId: candidate.id,
+      shortCode: current.short_code,
+      submissionId,
+      storedPath,
+      score: result.score,
+      closed,
+    };
+  }).immediate();
+  if (saved.outcome !== 'recorded') return saved;
+  if (saved.closed) {
+    console.log(`[TaskProofWorker] Task ${saved.shortCode} đủ quota → completed.`);
     const kick = deps.kickReport;
     if (kick) {
-      void Promise.resolve(kick(winner.candidate.id)).catch((err: unknown) => {
+      void Promise.resolve(kick(candidate.id)).catch((err: unknown) => {
         const msg = err instanceof Error ? err.message : String(err);
         console.warn(
-          `[TaskProofWorker] kick báo cáo ${taskRow?.short_code || winner.candidate.id} lỗi:`,
+          `[TaskProofWorker] kick báo cáo ${saved.shortCode} lỗi:`,
           msg
         );
       });
     }
   }
 
-  return {
-    outcome: 'recorded',
-    taskId: winner.candidate.id,
-    shortCode: taskRow?.short_code,
-    submissionId,
-    storedPath,
-    score: winner.result.score,
-    closed,
-  };
+  return saved;
 }

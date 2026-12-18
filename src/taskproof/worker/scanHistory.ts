@@ -76,7 +76,7 @@ export function historyWasTruncated(
 
 export interface ScanHistoryDeps extends ProofIngestDeps {
   /** Worker xếp ảnh /quet vào cùng hàng đợi với ảnh đang listen. */
-  runIngest?: (image: ProofImage) => Promise<ProofIngestResult>;
+  runIngest?: (image: ProofImage, ingest: () => Promise<ProofIngestResult>) => Promise<ProofIngestResult>;
 }
 
 export async function scanGroupHistoryForTask(
@@ -100,6 +100,8 @@ export async function scanGroupHistoryForTask(
     truncated,
   };
 
+  // /quet chỉ nhắc một lần theo kết quả cuối, không phản hồi từng ảnh lịch sử.
+  const scanDeps = { ...deps, sendGroupMention: undefined };
   for (const msg of images) {
     const image: ProofImage = {
       threadId: msg.threadId || input.zcaGroupId,
@@ -111,13 +113,12 @@ export async function scanGroupHistoryForTask(
     };
     let result: ProofIngestResult;
     try {
-      result = deps.runIngest
-        ? await deps.runIngest(image)
-        : await ingestProofImage(db, image, deps, {
-            onlyTaskId: input.taskId,
-            ignoreProcessed: true,
-            skipIfAlreadySubmitted: true,
-          });
+      const ingest = () => ingestProofImage(db, image, scanDeps, {
+        onlyTaskId: input.taskId,
+        ignoreProcessed: true,
+        skipIfAlreadySubmitted: true,
+      });
+      result = await (deps.runIngest ? deps.runIngest(image, ingest) : ingest());
     } catch (err: unknown) {
       const text = err instanceof Error ? err.message : String(err);
       console.error('[TaskProofWorker] /quet ingest lỗi:', text);

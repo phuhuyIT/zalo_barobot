@@ -236,6 +236,9 @@ function addMissingColumns(
 /** Cột v2 trên tasks. Bảng cũ không có các cột này trong CREATE. */
 export function ensureTaskV2Columns(database: Database.Database): void {
   addMissingColumns(database, 'tasks', [
+    ['remind_count', 'remind_count INTEGER NOT NULL DEFAULT 0'],
+    ['reminded_at', 'reminded_at INTEGER'],
+    ['reported_at', 'reported_at INTEGER'],
     ['canonical_link', 'canonical_link TEXT'],
     ['post_type', `post_type TEXT NOT NULL DEFAULT 'image'`],
     ['post_type_locked', 'post_type_locked INTEGER NOT NULL DEFAULT 0'],

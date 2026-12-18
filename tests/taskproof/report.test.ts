@@ -287,6 +287,14 @@ describe('T6 completion report (multi-image zca-js album)', () => {
     });
     expect(sendMessage).not.toHaveBeenCalled();
 
+    sendMessage.mockRejectedValueOnce(new Error('offline'));
+    const failed = await reportUnreportedCompletedTasks(db, {
+      sendMessage, proofDir: proofRoot, getAdminChatId: () => 'admin_dm',
+    });
+    expect(failed[0]).toMatchObject({ reported: false, error: 'admin notification failed' });
+    expect(db.prepare("SELECT reported_at FROM tasks WHERE id = 't-empty-fail'").get())
+      .toEqual({ reported_at: null });
+
     const ok = await reportUnreportedCompletedTasks(db, {
       sendReportAlbum,
       sendMessage,

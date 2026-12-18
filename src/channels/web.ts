@@ -40,12 +40,9 @@ import {
   getPatrolSiteConfig,
   savePatrolSiteConfig,
   listPatrolReporterStatuses,
-  getSite1SecondLeaderUserId,
   runPatrolReminders,
   handlePatrolCommand,
   resetPatrolDailyStatus,
-  getSquad1LeaderUserId,
-  getPatrolGroupId,
   getPlatoonLeaderChatId,
   buildPatrolOverviewMessage,
 } from '../patrol';
@@ -171,7 +168,15 @@ webRouter.post('/api/schedules/:key/send', async (req: Request, res: Response) =
       isAutomated: false,
     });
 
-    res.json({ success: true, result });
+    const failed = result.results.filter((r) => !r.success);
+    const delivered = result.results.length - failed.length;
+    const status = result.held ? 'held' : !delivered ? 'failed' : failed.length ? 'partial' : 'sent';
+    const error = result.held
+      ? result.holdReason || 'Lịch đang chờ đủ người.'
+      : failed.length
+        ? `Đã gửi ${delivered}/${result.results.length} nhóm. Chưa gửi được: ${failed.map((r) => r.recipientKey).join(', ')}.`
+        : !delivered ? 'Lịch chưa có nhóm nhận.' : undefined;
+    res.json({ success: status === 'sent', status, error, result });
   } catch (error: unknown) {
     handleRouteError(res, error);
   }
@@ -186,10 +191,7 @@ webRouter.get('/api/config', (req: Request, res: Response) => {
     const db = getDatabase();
     const overrides = getAllRuntimeConfigOverrides(db);
     const squads = Object.entries(config.squads).map(([key, sq]) => {
-      const effective = getEffectiveScheduleConfig(
-        config.schedules.find((s) => s.squad === key)?.key || '',
-        overrides
-      );
+      const override = overrides[key];
       return {
         key,
         displayName: sq.display_name,
@@ -197,22 +199,24 @@ webRouter.get('/api/config', (req: Request, res: Response) => {
         overnight: Boolean(sq.overnight),
         cutoverTime: sq.cutover_time,
         defaultTab: sq.sheet_tab_gate_duty,
-        effectiveTab: effective.effectiveTabName || sq.sheet_tab_gate_duty,
+        effectiveTab: override?.sheet_tab_gate_duty || sq.sheet_tab_gate_duty,
         defaultSendNextDay: Boolean(sq.send_next_day),
-        effectiveSendNextDay: effective.effectiveSendNextDay,
+        effectiveSendNextDay: override?.send_next_day ?? Boolean(sq.send_next_day),
       };
     });
 
     const recipients = getAllRecipients(db);
     const schedules = config.schedules.map((s) => {
       const effective = getEffectiveScheduleConfig(s.key, overrides);
-      const defaultTab = s.sheet_tab || (s.squad && config.squads[s.squad]?.sheet_tab_gate_duty) || '';
+      const defaultTab = s.sheet_tab || (s.squad &&
+        (overrides[s.squad]?.sheet_tab_gate_duty || config.squads[s.squad]?.sheet_tab_gate_duty)) || '';
       return {
         key: s.key,
         label: s.label,
         squad: s.squad,
         type: s.type,
         defaultTab,
+        sheetTabOverride: effective.effectiveTabName === defaultTab ? '' : overrides[s.key]?.sheet_tab_gate_duty || '',
         effectiveTab: effective.effectiveTabName,
         defaultSendTime: s.auto_send_time,
         effectiveSendTime: effective.effectiveSendTime,
@@ -401,7 +405,7 @@ webRouter.put('/api/recipients/:key', (req: Request, res: Response) => {
 webRouter.delete('/api/recipients/:key', (req: Request, res: Response) => {
   try {
     const key = String(req.params.key).trim();
-    const result = deleteRecipient(key);
+    const result = deleteRecipient(key, getDatabase(), getConfig().schedules);
     res.json({
       success: true,
       message: `Đã xóa người nhận '${key}' thành công.`,
@@ -835,19 +839,18 @@ webRouter.post('/api/patrol/simulate-command', async (req: Request, res: Respons
     if (!effectiveSender) {
       if (siteKey === 'site_2') {
         const s2Config = getPatrolSiteConfig('site_2');
-        effectiveSender = s2Config?.leaderUserId || process.env.SITE_2_LEADER_USER_ID || 'site2_leader_test';
-        effectiveChat = s2Config?.chatId || process.env.SITE_2_PATROL_GROUP_ID || effectiveSender;
+        effectiveSender = s2Config?.leaderUserId || 'site2_leader_test';
+        effectiveChat = s2Config?.chatId || effectiveSender;
       } else {
         const s1Config = getPatrolSiteConfig('site_1');
         if (slot === 2) {
           effectiveSender =
             s1Config?.leaderUserId2 ||
-            getSite1SecondLeaderUserId() ||
             'squad1_leader_2_test';
         } else {
-          effectiveSender = s1Config?.leaderUserId || getSquad1LeaderUserId() || 'squad1_leader_test';
+          effectiveSender = s1Config?.leaderUserId || 'squad1_leader_test';
         }
-        effectiveChat = s1Config?.chatId || getPatrolGroupId() || effectiveSender;
+        effectiveChat = s1Config?.chatId || effectiveSender;
       }
     }
 

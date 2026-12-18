@@ -180,6 +180,7 @@ export function initTables(database: Database.Database): void {
 
   // 3. Bảng người nhận lịch runtime (F12)
   database.exec(`
+    CREATE TABLE IF NOT EXISTS deleted_recipients (key TEXT PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS recipients (
       key TEXT PRIMARY KEY,
       display_name TEXT NOT NULL,
@@ -539,14 +540,21 @@ export function saveRecipient(
   const createdAt = existing?.created_at || now;
   const updatedAt = now;
 
-  d.prepare(
-    `INSERT INTO recipients (key, display_name, chat_id, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(key) DO UPDATE SET
-       display_name = excluded.display_name,
-       chat_id = excluded.chat_id,
-       updated_at = excluded.updated_at`
-  ).run(recipient.key.trim(), recipient.display_name.trim(), recipient.chat_id.trim(), createdAt, updatedAt);
+  d.transaction(() => {
+    d.prepare(
+      `INSERT INTO recipients (key, display_name, chat_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET
+         display_name = excluded.display_name,
+         chat_id = excluded.chat_id,
+         updated_at = excluded.updated_at`
+    ).run(recipient.key.trim(), recipient.display_name.trim(), recipient.chat_id.trim(), createdAt, updatedAt);
+    d.prepare('DELETE FROM deleted_recipients WHERE key = ?').run(recipient.key.trim());
+  })();
+}
+
+export function isRecipientDeleted(key: string, database?: Database.Database): boolean {
+  return Boolean((database || getDatabase()).prepare('SELECT 1 FROM deleted_recipients WHERE key = ?').get(key));
 }
 
 /**
@@ -555,27 +563,26 @@ export function saveRecipient(
  */
 export function deleteRecipient(
   key: string,
-  database?: Database.Database
+  database?: Database.Database,
+  schedules: { key: string; recipients: string[] }[] = []
 ): { deletedKey: string; affectedSchedules: string[] } {
   const d = database || getDatabase();
   const affectedSchedules: string[] = [];
 
   const performDelete = d.transaction(() => {
-    // Tìm các schedule trong runtime_config đang gán recipient này
-    const rows = d.prepare(`SELECT config_key, recipients FROM runtime_config WHERE recipients IS NOT NULL`).all() as { config_key: string; recipients: string }[];
-    for (const r of rows) {
-      const recList = safeJsonParse<string[]>(r.recipients, []);
-      if (Array.isArray(recList) && recList.includes(key)) {
-        const updatedList = recList.filter((k) => k !== key);
-        d.prepare(`UPDATE runtime_config SET recipients = ? WHERE config_key = ?`).run(
-          JSON.stringify(updatedList),
-          r.config_key
-        );
-        affectedSchedules.push(r.config_key);
-      }
+    const assignments = new Map(schedules.map((s) => [s.key, s.recipients]));
+    const rows = d.prepare('SELECT config_key, recipients FROM runtime_config WHERE recipients IS NOT NULL')
+      .all() as { config_key: string; recipients: string }[];
+    for (const row of rows) {
+      assignments.set(row.config_key, safeJsonParse<string[]>(row.recipients, []));
     }
-
-    // Xóa khỏi bảng recipients
+    for (const [scheduleKey, recipients] of assignments) {
+      if (!recipients.includes(key)) continue;
+      saveRuntimeConfigOverride(scheduleKey, { recipients: recipients.filter((k) => k !== key) }, d);
+      affectedSchedules.push(scheduleKey);
+    }
+    // Không cho YAML hay seed tự khôi phục nhóm đã xóa.
+    d.prepare('INSERT OR IGNORE INTO deleted_recipients (key) VALUES (?)').run(key);
     d.prepare(`DELETE FROM recipients WHERE key = ?`).run(key);
   });
 
@@ -596,7 +603,7 @@ export function seedDefaultRecipients(
     const countRow = d.prepare(`SELECT COUNT(*) as count FROM recipients`).get() as { count: number } | undefined;
     if (countRow?.count === 0) {
       for (const item of defaults) {
-        if (item.key && item.chat_id) {
+        if (item.key && item.chat_id && !isRecipientDeleted(item.key, d)) {
           saveRecipient(item, d);
         }
       }

@@ -113,25 +113,22 @@ export async function runDueJobs(now: Date = new Date()): Promise<{
     };
   }
   runDueJobsInFlight = true;
-  try {
-    return await runDueJobsOnce(now);
-  } finally {
+  const result = await runDueJobsOnce(now).finally(() => {
     runDueJobsInFlight = false;
-  }
+  });
+  return { ...result, reportsSent: await runPendingReports() };
 }
 
 async function runDueJobsOnce(now: Date): Promise<{
   schedulesRun: string[];
   remindersRun: string[];
   staleCancelled: string[];
-  reportsSent: string[];
   workerHealthNotified: boolean;
 }> {
   const config = getConfig();
   const schedulesRun: string[] = [];
   const remindersRun: string[] = [];
   const staleCancelled: string[] = [];
-  const reportsSent: string[] = [];
   let workerHealthNotified = false;
 
   const vn = getVietnamTimeParts(now);
@@ -236,13 +233,13 @@ async function runDueJobsOnce(now: Date): Promise<{
         const alertKey = `alert_failed_${rem.schedule_key}`;
         const alreadyAlerted = hasSentToday(alertKey, adminChatId, nowDmy);
 
-        // Kiểm tra xem lịch đã gửi thành công hôm nay chưa
-        const recipientKey = effective.effectiveRecipients[0] || schedule.recipients[0];
-        const firstRecipientChat = getRecipientChatId(recipientKey, config);
-        const hasSent = hasSentToday(rem.schedule_key, firstRecipientChat, lookupDate);
+        const missing = [...new Set(effective.effectiveRecipients)].filter((key) => {
+          const chatId = getRecipientChatId(key, config);
+          return !chatId || !hasSentToday(rem.schedule_key, chatId, lookupDate);
+        });
 
-        if (!hasSent && !alreadyAlerted) {
-          const alertMsg = `⚠️ CẢNH BÁO: Đã qua mốc ${alertTime} nhưng lịch "${schedule.label}" vẫn CHƯA ĐƯỢC GỬI THÀNH CÔNG hôm nay! Vui lòng kiểm tra lại hệ thống và Google Sheet!`;
+        if (!alreadyAlerted && (missing.length || !effective.effectiveRecipients.length)) {
+          const alertMsg = `⚠️ CẢNH BÁO: Đã qua mốc ${alertTime} nhưng lịch "${schedule.label}" vẫn CHƯA ĐƯỢC GỬI THÀNH CÔNG hôm nay! Thiếu: ${missing.join(', ') || 'chưa cấu hình người nhận'}. Vui lòng kiểm tra lại hệ thống và Google Sheet!`;
           try {
             await zalo.sendMessage(adminChatId, alertMsg);
             saveLastMessage(alertKey, adminChatId, `alert_${Date.now()}`, nowDmy);
@@ -298,6 +295,27 @@ async function runDueJobsOnce(now: Date): Promise<{
     console.error('[Scheduler] ❌ Lỗi stale-cancel task-proof:', msg);
   }
 
+  // 6. Step 11: worker down + còn task liên kết mở → báo admin (không kéo sập /gui)
+  try {
+    const health = await notifyIfWorkerDownWithOpenTasks(getDatabase());
+    workerHealthNotified = health.notified;
+    if (health.notified) {
+      console.warn(`[Scheduler] Task-proof worker down, đã báo admin (${health.openCount} task mở).`);
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error('[Scheduler] ❌ Lỗi health worker task-proof:', msg);
+  }
+
+  return { schedulesRun, remindersRun, staleCancelled, workerHealthNotified };
+}
+
+let reportsInFlight = false;
+
+async function runPendingReports(): Promise<string[]> {
+  if (reportsInFlight) return [];
+  reportsInFlight = true;
+  const reportsSent: string[] = [];
   // 5. T6 báo cáo: completed AND reported_at IS NULL — ảnh vào chat 1-1 admin
   try {
     const reports: TaskReportResult[] = await reportUnreportedCompletedTasks(getDatabase(), {
@@ -317,21 +335,10 @@ async function runDueJobsOnce(now: Date): Promise<{
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error('[Scheduler] ❌ Lỗi báo cáo task-proof:', msg);
+  } finally {
+    reportsInFlight = false;
   }
-
-  // 6. Step 11: worker down + còn task liên kết mở → báo admin (không kéo sập /gui)
-  try {
-    const health = await notifyIfWorkerDownWithOpenTasks(getDatabase());
-    workerHealthNotified = health.notified;
-    if (health.notified) {
-      console.warn(`[Scheduler] Task-proof worker down, đã báo admin (${health.openCount} task mở).`);
-    }
-  } catch (err: unknown) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.error('[Scheduler] ❌ Lỗi health worker task-proof:', msg);
-  }
-
-  return { schedulesRun, remindersRun, staleCancelled, reportsSent, workerHealthNotified };
+  return reportsSent;
 }
 
 /**
@@ -364,14 +371,11 @@ function scheduleNextTick(): void {
   schedulerTimer = setTimeout(() => {
     schedulerTimer = null;
     if (schedulerStopped) return;
-    void runDueJobs(new Date())
-      .catch((err: unknown) => {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error('[Scheduler] ❌ Lỗi thực thi runDueJobs:', msg);
-      })
-      .finally(() => {
-        scheduleNextTick();
-      });
+    scheduleNextTick();
+    void runDueJobs(new Date()).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : String(err);
+      console.error('[Scheduler] ❌ Lỗi thực thi runDueJobs:', msg);
+    });
   }, delay);
 }
 

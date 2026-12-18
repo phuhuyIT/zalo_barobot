@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -145,6 +145,9 @@ describe('task-proof schema (Step 2)', () => {
     expect(submissionsHaveInlineMemberUnique(db)).toBe(true);
 
     initTaskproofTables(db);
+    initTaskproofTables(db);
+    expect(db.prepare("SELECT remind_count, reminded_at, reported_at FROM tasks WHERE id = 't1'").get())
+      .toEqual({ remind_count: 0, reminded_at: null, reported_at: null });
 
     expect(submissionsHaveInlineMemberUnique(db)).toBe(false);
     const row = db
@@ -185,6 +188,20 @@ describe('task-proof settings reader (Step 2)', () => {
 
   afterEach(() => {
     db.close();
+  });
+
+  it('seeds the configured engine only when the setting is missing', () => {
+    vi.stubEnv('TASKPROOF_ENGINE', 'sift');
+    try {
+      db.prepare("DELETE FROM taskproof_settings WHERE key = 'taskproof_engine'").run();
+      seedTaskproofSettings(db);
+      expect(getTaskproofSetting('taskproof_engine', db)).toBe('sift');
+      vi.stubEnv('TASKPROOF_ENGINE', 'hybrid');
+      seedTaskproofSettings(db);
+      expect(getTaskproofSetting('taskproof_engine', db)).toBe('sift');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('seeds in-code defaults when rows are missing', () => {

@@ -154,7 +154,12 @@ export function httpGetPinned(
         signal,
       },
       (incoming) => {
-        resolve(incomingToResponse(incoming));
+        try {
+          resolve(incomingToResponse(incoming));
+        } catch (err) {
+          incoming.destroy();
+          reject(err);
+        }
       }
     );
     req.on('error', reject);
@@ -183,8 +188,12 @@ function incomingToResponse(incoming: http.IncomingMessage): Response {
     if (value === undefined || HOP_BY_HOP.has(key)) continue;
     headers.set(key, Array.isArray(value) ? value.join(', ') : String(value));
   }
-  const body = Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
-  return new Response(body, { status: incoming.statusCode || 502, headers });
+  const status = incoming.statusCode || 502;
+  if (status === 204 || status === 205 || status === 304) {
+    incoming.resume();
+    return new Response(null, { status, headers });
+  }
+  return new Response(Readable.toWeb(incoming) as ReadableStream<Uint8Array>, { status, headers });
 }
 
 async function cancelBody(res: Response): Promise<void> {
@@ -284,7 +293,7 @@ export async function downloadImageBytes(
   } else {
     current = await resolvePublicHttpUrl(trimmed, lookup);
     if (!current) {
-      console.warn('[TaskProofWorker] Bỏ URL ảnh (SSRF/DNS):', trimmed.slice(0, 160));
+      console.warn('[TaskProofWorker] Bỏ URL ảnh (SSRF/DNS)');
     }
   }
   if (!current) return null;
@@ -292,7 +301,10 @@ export async function downloadImageBytes(
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     const headers: Record<string, string> = { Accept: 'image/*,*/*;q=0.8' };
     if (ua) headers['User-Agent'] = ua;
-    if (cookie && isZaloMediaHost(current.url.hostname)) headers.Cookie = cookie;
+    if (cookie && isZaloMediaHost(current.url.hostname)) {
+      if (current.url.protocol !== 'https:') return null;
+      headers.Cookie = cookie;
+    }
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
@@ -307,8 +319,7 @@ export async function downloadImageBytes(
             })
           : await httpGetPinned(current.url, current.addresses, headers, controller.signal);
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.warn('[TaskProofWorker] Tải ảnh thất bại:', trimmed.slice(0, 120), msg);
+        console.warn('[TaskProofWorker] Tải ảnh thất bại:', err instanceof Error ? err.name : 'unknown');
         return null;
       }
 
@@ -322,9 +333,10 @@ export async function downloadImageBytes(
         } catch {
           return null;
         }
+        if (cookie && current.url.protocol === 'https:' && next.protocol !== 'https:') return null;
         current = await resolvePublicHttpUrl(next.href, lookup);
         if (!current) {
-          console.warn('[TaskProofWorker] Bỏ redirect ảnh (SSRF/DNS):', next.href.slice(0, 160));
+          console.warn('[TaskProofWorker] Bỏ redirect ảnh (SSRF/DNS)');
           return null;
         }
         continue;

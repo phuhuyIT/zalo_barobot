@@ -29,7 +29,7 @@ import {
   ProofAnalysis,
   sweepSampleCache,
 } from './geminiVerifier';
-import { proofJpegPath } from '../records/proofPath';
+import { proofJpegPath, sampleFileVersion } from '../records/proofPath';
 import { observeMember, stripMemberId } from './memberCache';
 import { dispatchJobFailureAlert } from './jobAlert';
 import { loadSession } from './session';
@@ -62,6 +62,7 @@ const missingActionTimers = new Map<string, NodeJS.Timeout>();
 interface HybridTaskRow {
   id: string;
   short_code: string;
+  zca_group_id: string | null;
   link: string;
   post_type: 'image' | 'video';
   reference_text: string;
@@ -69,6 +70,7 @@ interface HybridTaskRow {
   required_actions: string;
   required_count: number;
   sample_stored_path: string;
+  sampleVersion?: string;
 }
 
 function listHybridCandidates(
@@ -84,7 +86,7 @@ function listHybridCandidates(
     : [zcaGroupId, uidFrom, cleanUid];
   return db
     .prepare(
-      `SELECT t.id, t.short_code, t.link, t.post_type, t.reference_text, t.sample_meta,
+      `SELECT t.id, t.short_code, t.zca_group_id, t.link, t.post_type, t.reference_text, t.sample_meta,
               t.required_actions, t.required_count, t.sample_stored_path
        FROM tasks t
        WHERE ${taskFilter}
@@ -395,6 +397,9 @@ export async function ingestHybridProof(
     const prevBefore = readProgress(db, task.id, uidFrom, cleanUid);
     if (!addsRequiredAction(required, analysis, prevBefore)) {
       claimProcessedMessage(db, zcaGroupId, msgId, now());
+      if (!deps.sendGroupMention || deps.isScanningTask?.(task.id)) {
+        return { outcome: 'discarded', reason: 'no_new_action' };
+      }
       const text = formatMissingProofReply({
         link: task.link,
         required,
@@ -422,6 +427,7 @@ export async function ingestHybridProof(
       now: now(),
       newId,
     });
+    if (saved.status === 'stale_task') return { outcome: 'skipped', reason: 'task_not_open' };
     if (saved.status === 'invalid_path') {
       return { outcome: 'skipped', reason: 'missing_ids' };
     }
@@ -439,7 +445,7 @@ export async function ingestHybridProof(
     }
 
     claimProcessedMessage(db, zcaGroupId, msgId, now());
-    if (!saved.isCompleted) {
+    if (!saved.isCompleted && deps.sendGroupMention) {
       scheduleMissing(db, deps, zcaGroupId, uidFrom, cleanUid, displayName, task.id);
     }
     return {
@@ -502,7 +508,7 @@ export async function ingestAdminProof(
        FROM tasks WHERE id = ?`
     )
     .get(taskId) as
-    | (HybridTaskRow & { status: string; engine: string | null; zca_group_id: string | null })
+    | (HybridTaskRow & { status: string; engine: string | null })
     | undefined;
   if (!task || (task.status !== 'collecting' && task.status !== 'overdue')) {
     return { outcome: 'skipped', reason: 'task_not_open' };
@@ -611,6 +617,7 @@ export async function ingestAdminProof(
     now: now(),
     newId,
   });
+  if (saved.status === 'stale_task') return { outcome: 'skipped', reason: 'task_not_open' };
   if (saved.status === 'invalid_path') return { outcome: 'skipped', reason: 'missing_ids' };
   if (saved.status === 'duplicate_same_user') return { outcome: 'skipped', reason: 'already_submitted' };
   if (saved.status === 'proof_cap') return { outcome: 'discarded', reason: 'proof_cap' };
@@ -652,7 +659,9 @@ async function analyzeProofForTask(
   displayName: string,
   analyze: typeof analyzeProofAgainstSample
 ): Promise<ProofAnalysis> {
-  const sampleJpeg = await getCompressedSample(task.id, task.sample_stored_path);
+  task.sampleVersion = sampleFileVersion(task.sample_stored_path);
+  if (!task.sampleVersion) throw new Error('Không tìm thấy ảnh mẫu');
+  const sampleJpeg = await getCompressedSample(task.id, task.sample_stored_path, task.sampleVersion);
   const model = getTaskproofSetting('gemini_model', db);
   const senderName = displayName.trim();
   const expectedPage = expectedPageName(task);
@@ -669,6 +678,7 @@ async function analyzeProofForTask(
 }
 
 type SavePassResult =
+  | { status: 'stale_task' }
   | { status: 'invalid_path' }
   | { status: 'duplicate_same_user' }
   | { status: 'proof_cap' }
@@ -724,14 +734,13 @@ function savePassAndMaybeClose(
     fs.rmSync(storedPath, { force: true });
     return saved;
   }
-  let closed = false;
+  const closed = saved.closed;
   if (saved.isCompleted) {
     clearMissingTimer(input.task.id, input.cleanUid || input.uidFrom);
-    if (saved.totalCompleted >= input.task.required_count) {
+    if (closed) {
       evictSampleCache(input.task.id);
       clearMissingTimersForTask(input.task.id);
-      closed = closeTaskIfQuotaReached(db, input.task.id);
-      if (closed && deps.kickReport) {
+      if (deps.kickReport) {
         void Promise.resolve(deps.kickReport(input.task.id)).catch((err: unknown) => {
           const msg = err instanceof Error ? err.message : String(err);
           console.warn(`[TaskProofWorker] kick báo cáo ${input.task.short_code} lỗi:`, msg);
@@ -749,10 +758,11 @@ function savePassAndMaybeClose(
 }
 
 type RecordPassOutcome =
+  | { status: 'stale_task' }
   | { status: 'duplicate_same_user' }
   | { status: 'proof_cap' }
   | { status: 'no_new_action' }
-  | { status: 'recorded'; isCompleted: number; totalCompleted: number };
+  | { status: 'recorded'; isCompleted: number; closed: boolean };
 
 function recordPassAtomic(
   db: Database.Database,
@@ -774,6 +784,16 @@ function recordPassAtomic(
   const needCmt = input.required.includes('cmt') ? 1 : 0;
   const needShare = input.required.includes('share') ? 1 : 0;
   return db.transaction((): RecordPassOutcome => {
+    const task = input.task;
+    const current = db.prepare(
+      `SELECT 1 FROM tasks WHERE id = ? AND status IN ('collecting', 'overdue')
+         AND engine = 'hybrid' AND zca_group_id IS ? AND required_actions = ?
+         AND post_type = ? AND sample_stored_path = ? AND reference_text IS ? AND sample_meta IS ?`
+    ).get(task.id, task.zca_group_id, task.required_actions, task.post_type,
+      task.sample_stored_path, task.reference_text, task.sample_meta);
+    if (!current || sampleFileVersion(task.sample_stored_path) !== task.sampleVersion) {
+      return { status: 'stale_task' };
+    }
     // Re-check bên trong transaction để chặn race giữa 2 luồng Gemini song song của cùng người.
     if (hasSameUserDuplicateHash(db, [input.task.id], input.uidFrom, input.cleanUid, input.hashHex)) {
       return { status: 'duplicate_same_user' };
@@ -834,13 +854,9 @@ function recordPassAtomic(
       input.now,
       isCompleted ? input.now : null
     );
-    const countRow = db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM task_member_progress WHERE task_id = ? AND is_completed = 1`
-      )
-      .get(input.task.id) as { cnt: number };
-    return { status: 'recorded', isCompleted, totalCompleted: Number(countRow?.cnt || 0) };
-  })();
+    const closed = Boolean(isCompleted) && closeTaskIfQuotaReached(db, input.task.id);
+    return { status: 'recorded', isCompleted, closed };
+  }).immediate();
 }
 
 function clearMissingTimerKey(key: string): void {
@@ -854,7 +870,7 @@ function clearMissingTimer(taskId: string, uidFrom: string): void {
   clearMissingTimerKey(`${taskId}:${uidFrom}`);
 }
 
-function clearMissingTimersForTask(taskId: string): void {
+export function clearMissingTimersForTask(taskId: string): void {
   for (const key of missingActionTimers.keys()) {
     if (key.startsWith(`${taskId}:`)) clearMissingTimerKey(key);
   }
@@ -912,7 +928,7 @@ async function notifyMissing(
         }
       | undefined;
     if (!latest || latest.is_completed === 1) return;
-    if (deps.hasPendingProofForMember?.(zcaGroupId, uidFrom)) {
+    if (deps.isScanningTask?.(taskId) || deps.hasPendingProofForMember?.(zcaGroupId, uidFrom)) {
       scheduleMissing(db, deps, zcaGroupId, uidFrom, cleanUid, displayName, taskId);
       return;
     }

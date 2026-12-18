@@ -3,7 +3,14 @@
  * taskId và submission id chỉ gồm chữ, số, gạch.
  */
 
+import { statSync } from 'node:fs';
 import path from 'path';
+
+/** Dashboard thay ảnh mẫu bằng rename, ngay cả khi đường dẫn giữ nguyên. */
+export function sampleFileVersion(file: string): string | undefined {
+  const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat?.isFile() ? `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.size}` : undefined;
+}
 
 const SAFE_SEGMENT = /^[A-Za-z0-9_-]{1,80}$/;
 

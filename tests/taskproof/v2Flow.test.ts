@@ -88,6 +88,65 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
     dirs.length = 0;
   });
 
+  it('/quet waits for later proofs and reminds only members still missing actions', async () => {
+    const db = openDb();
+    dbs.push(db);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-quet-delay-'));
+    dirs.push(dir);
+    const session = path.join(dir, 'session.json');
+    saveSession({ cookie: [], imei: 'i', userAgent: 'ua' }, session);
+    db.prepare(`INSERT INTO group_id_map (official_chat_id, zca_group_id, display_name, linked_at)
+                VALUES ('off', 'zgr-1', 'Group', 1)`).run();
+    const task = insertNewTask({
+      officialChatId: 'off', link: FB, referenceText: 'cap', requiredCount: 2,
+      deadlineUtcMs: 99_000, requiredActions: ['like', 'share'], engine: 'hybrid',
+    }, db);
+    const sample = path.join(dir, 'sample.png');
+    const like = await pngFrom((x) => x < 16 ? 20 : 220);
+    const share = await pngFrom((x, y) => (x + y) % 2 ? 20 : 220);
+    fs.writeFileSync(sample, like);
+    db.prepare('UPDATE tasks SET sample_stored_path = ? WHERE id = ?').run(sample, task.id);
+    const sent = vi.fn().mockResolvedValue(undefined);
+    const posted = vi.fn().mockResolvedValue({});
+    const photos = ['u1', 'u2', 'u2', 'u1'].map((uidFrom, index) => ({
+      uidFrom, threadId: 'zgr-1', isGroup: true, hasImage: true, text: '',
+      displayName: uidFrom === 'u1' ? 'An' : 'Binh', ts: 100 + index,
+      msgId: 'm' + index, href: 'https://cdn.example/' + index,
+    }));
+    const results = [analysis({ has_liked: true }), analysis({}),
+      analysis({ has_liked: true }), analysis({ has_shared: true })];
+    const runtime = new WorkerRuntime({
+      db, getProofDir: () => dir, getSessionFilePath: () => session,
+      now: () => 5_000, scheduleInterval: () => () => undefined,
+      loginPort: {
+        login: async () => undefined,
+        loginQR: async () => ({ cookie: [], imei: 'i', userAgent: 'ua' }),
+        getGroupChatHistory: async () => ({ messages: photos, more: 0 }),
+        sendGroupMessage: sent,
+      },
+      postScanResult: posted,
+      downloadImage: async (url) => url.endsWith('3') ? share : like,
+      analyzeProof: async () => {
+        await vi.advanceTimersByTimeAsync(20_000);
+        const next = results.shift();
+        if (!next) throw new Error('Unexpected image');
+        return next;
+      },
+    });
+    await runtime.ensureListening();
+    vi.useFakeTimers();
+    try {
+      const result = await runtime.scanHistory(task.id, 10, 'off');
+      expect(result).toMatchObject({ recorded: 3, discarded: 1, closed: false });
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sent).toHaveBeenCalledOnce();
+      expect(posted).toHaveBeenCalledBefore(sent);
+      expect(sent.mock.calls[0][1].mentions.map((m: { uid: string }) => m.uid)).toEqual(['u2']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('parses action words and keeps a locked video without actions', () => {
     expect(parseTaskSpec('Like cmt')).toEqual({ actions: ['like', 'cmt'], postType: undefined });
     expect(parseTaskSpec('full video').actions).toEqual(['like', 'cmt', 'share']);
@@ -209,7 +268,9 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
        VALUES (?, 'u1', 'An', 1, 0, 0, 1, 1, 1)`
     ).run(created.id);
     const sendMessage = vi.fn().mockResolvedValue({});
+    const ensureListening = vi.fn().mockResolvedValue({ status: 200, state: 'listening' });
     await handleTaskproofCommand(adminMessage(`/suatask ${created.short_code} like cmt`), {
+      ensureListening,
       sendMessage,
       getAdminChatId: () => 'admin_dm',
     });
@@ -220,6 +281,17 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
       reported_at: number | null;
     };
     expect(reopened).toEqual({ status: 'collecting', reported_at: null });
+    expect(ensureListening).toHaveBeenCalledWith(created.id);
+
+    const kickReport = vi.fn().mockResolvedValue([]);
+    const maybeStop = vi.fn().mockResolvedValue({});
+    await handleTaskproofCommand(adminMessage(`/suatask ${created.short_code} like`), {
+      sendMessage, kickReport, maybeStop, getAdminChatId: () => 'admin_dm',
+    });
+    expect(kickReport).toHaveBeenCalledWith(created.id);
+    expect(maybeStop).toHaveBeenCalledOnce();
+    expect(db.prepare('SELECT status, close_reason FROM tasks WHERE id = ?').get(created.id))
+      .toEqual({ status: 'completed', close_reason: 'quota' });
 
     db.prepare(`UPDATE tasks SET status = 'completed', reported_at = 50 WHERE id = ?`).run(created.id);
     db.prepare(
@@ -411,6 +483,22 @@ describe('task-proof v2 wizard, editor, and hybrid ingest', () => {
       },
       kickReport: vi.fn().mockResolvedValue([]),
     };
+
+    const stale = await ingestProofImage(
+      db,
+      { threadId: 'zgr-1', msgId: 'm1', uidFrom: 'u1', displayName: 'An', href: 'https://cdn.example/a.png' },
+      {
+        ...deps,
+        analyzeProof: async () => {
+          updateTaskConfig(created.id, { newActions: ['like'] }, db);
+          return analysis({ has_liked: true });
+        },
+      }
+    );
+    expect(stale).toMatchObject({ outcome: 'skipped', reason: 'task_not_open' });
+    expect(db.prepare('SELECT id FROM submissions').all()).toEqual([]);
+    expect(db.prepare('SELECT msg_id FROM processed_messages').all()).toEqual([]);
+    updateTaskConfig(created.id, { newActions: ['like', 'cmt'] }, db);
 
     const first = await ingestProofImage(
       db,

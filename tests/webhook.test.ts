@@ -182,7 +182,7 @@ describe('Webhook Channel Authentication & Handling', () => {
     expect(data.error).toBe('Unauthorized secret token');
   });
 
-  it('allows request when secret header is absent by default (Zalo Bot non-blocking compatibility)', async () => {
+  it('requires a secret by default', async () => {
     const res = await fetch(`${baseUrl}/webhook/zalo`, {
       method: 'POST',
       headers: {
@@ -193,9 +193,27 @@ describe('Webhook Channel Authentication & Handling', () => {
       }),
     });
 
-    expect(res.status).toBe(200);
-    const data = await res.json();
-    expect(data.ok).toBe(true);
+    expect(res.status).toBe(403);
+  });
+
+  it('allows only explicit local development to omit authentication', async () => {
+    vi.stubEnv('NODE_ENV', 'development');
+    try {
+      process.env.ZALO_WEBHOOK_ENFORCE_SECRET = 'false';
+      const url = baseUrl + '/webhook/zalo';
+      expect((await fetch(url, { method: 'POST' })).status).toBe(200);
+      expect((await fetch(url, { method: 'POST', headers: { 'x-forwarded-for': '127.0.0.1' } })).status).toBe(403);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('rejects the example secret even when supplied', async () => {
+    process.env.ZALO_WEBHOOK_SECRET = 'your_webhook_secret_token';
+    const res = await fetch(baseUrl + '/webhook/zalo', {
+      method: 'POST', headers: { 'x-bot-secret-token': 'your_webhook_secret_token' },
+    });
+    expect(res.status).toBe(403);
   });
 
   it('blocks request with 403 when secret is absent and ZALO_WEBHOOK_ENFORCE_SECRET=true', async () => {

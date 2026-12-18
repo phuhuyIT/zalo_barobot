@@ -21,7 +21,6 @@ import {
   extractWebhookInbound,
   handleTaskproofCommand,
   isUnsupportedEvent,
-  redactSecrets,
 } from '../taskproof/commands';
 import { timingSafeCompare } from '../taskproof/http/internalAuth';
 
@@ -54,10 +53,15 @@ function appendWebhookLog(line: string): void {
 webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
   // 1. Xác thực webhook secret token qua header hoặc URL query (Mục 6.2 & Quy tắc #7)
   const webhookSecret = (process.env.ZALO_WEBHOOK_SECRET || '').trim();
-  const isProduction = process.env.NODE_ENV === 'production';
-  if (isProduction && !webhookSecret) {
-    console.warn('[Webhook] Production bắt buộc ZALO_WEBHOOK_SECRET.');
-    appendWebhookLog(`REJECTED: ${req.ip} | Reason: missing ZALO_WEBHOOK_SECRET in production`);
+  const localDevelopment =
+    process.env.NODE_ENV === 'development' &&
+    process.env.ZALO_WEBHOOK_ENFORCE_SECRET === 'false' &&
+    ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '') &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(req.hostname) &&
+    !Object.keys(req.headers).some((key) => key === 'forwarded' || key.startsWith('x-forwarded-'));
+  if ((!webhookSecret && !localDevelopment) ||
+      ['your_webhook_secret_token', 'chuoi_secret_webhook_cua_ban'].includes(webhookSecret)) {
+    appendWebhookLog('REJECTED: webhook secret not configured');
     res.status(403).json({ success: false, error: 'Unauthorized: webhook secret is not configured' });
     return;
   }
@@ -83,27 +87,19 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
     if (receivedSecret) {
       if (!timingSafeCompare(receivedSecret, webhookSecret)) {
         console.warn('[Webhook] Từ chối request do secret token không khớp (mismatch)');
-        appendWebhookLog(`REJECTED: ${req.ip} | Reason: secret token mismatch`);
+        appendWebhookLog('REJECTED: secret token mismatch');
         res.status(403).json({ success: false, error: 'Unauthorized secret token' });
         return;
       }
-    } else {
-      const enforceSecret = process.env.ZALO_WEBHOOK_ENFORCE_SECRET === 'true' || isProduction;
-      if (enforceSecret) {
-        console.warn('[Webhook] Từ chối request do thiếu secret token');
-        appendWebhookLog(`REJECTED: ${req.ip} | Reason: missing secret token`);
-        res.status(403).json({ success: false, error: 'Unauthorized: missing secret token' });
-        return;
-      }
-      console.warn(
-        '[Webhook Warning] Không tìm thấy secret token trong header hoặc URL query. Đang tiếp tục xử lý (Zalo Bot không luôn gửi kèm header secret token).'
-      );
+    } else if (!localDevelopment) {
+      appendWebhookLog('REJECTED: missing secret token');
+      res.status(403).json({ success: false, error: 'Unauthorized: missing secret token' });
+      return;
     }
   }
 
   // Ghi log metadata an toàn (không ghi thông tin nhạy cảm/PII)
-  appendWebhookLog(`REQ: ${req.ip} | User-Agent: ${req.headers['user-agent']} | Event: message received`);
-  console.log('[Webhook] Incoming request from:', req.ip);
+  appendWebhookLog('REQ: message received');
 
   // Trả về 200 OK ngay lập tức cho Zalo Bot Platform
   res.status(200).json({ ok: true });
@@ -122,26 +118,15 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
     const chatId = (inbound?.chatId || '').trim();
 
     if (!chatId) {
-      const preview = JSON.stringify(redactSecrets(body ?? rawBody ?? req.body) ?? {}).slice(0, 2000);
-      appendWebhookLog(
-        `NO_CHAT content-type=${req.headers['content-type'] || ''} keys=${Object.keys((typeof req.body === 'object' && req.body) || {}).join(',')} payload=${preview}`
-      );
-      console.warn('[Webhook] Bỏ qua vì không đọc được chat.id. payload=', preview);
+      appendWebhookLog('NO_CHAT');
       return;
     }
-
-    console.log(`[Webhook] Nhận tin nhắn từ chat_id: ${chatId}, text: "${text || inbound?.caption || ''}"`);
 
     const senderId = (inbound?.senderId || chatId).trim();
     const messageId = (inbound?.messageId || '').trim();
 
-    appendWebhookLog(
-      `PARSED: text="${text.slice(0, 300)}" | chatId="${chatId}" | senderId="${senderId}" | msgId="${messageId}" | event="${inbound?.eventName || ''}" | chatType="${inbound?.chatType || '?'}"`
-    );
-
     if (inbound && isUnsupportedEvent(inbound.eventName) && !inbound.commandText) {
-      const preview = JSON.stringify(redactSecrets(body ?? rawBody ?? req.body) ?? {}).slice(0, 2000);
-      appendWebhookLog(`UNSUPPORTED empty commandText payload=${preview}`);
+      appendWebhookLog('UNSUPPORTED empty commandText');
     }
 
     // Lệnh task-proof: parser nằm ở src/taskproof/commands — webhook chỉ route.
@@ -150,13 +135,12 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
       try {
         const handled = await handleTaskproofCommand(inbound);
         if (handled) {
-          appendWebhookLog(`TASKPROOF COMMAND handled in chatId="${chatId}"`);
+          appendWebhookLog('TASKPROOF COMMAND handled');
           return;
         }
-      } catch (tpErr: unknown) {
-        const msg = tpErr instanceof Error ? tpErr.message : String(tpErr);
-        appendWebhookLog(`TASKPROOF ERROR: ${msg}`);
-        console.error('[Webhook] Lỗi xử lý lệnh task-proof:', tpErr);
+      } catch {
+        appendWebhookLog('TASKPROOF ERROR');
+        console.error('[Webhook] Lỗi xử lý lệnh task-proof');
       }
     }
 
@@ -172,9 +156,8 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
           chatId,
           `🆔 Thông tin định danh Zalo của bạn:\n• Chat ID (Nhóm/Chat): ${chatId}\n• User ID của bạn: ${senderId}`
         );
-      } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        console.error('[Webhook] Lỗi gửi phản hồi /id:', msg);
+      } catch {
+        console.error('[Webhook] Lỗi gửi phản hồi /id');
       }
       return;
     }
@@ -183,20 +166,16 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
     try {
       const doiRes = await handleDoiCommand({ text, chatId, senderId, messageId });
       if (doiRes.handled) {
-        appendWebhookLog(
-          `DUTY COMMAND: senderId="${senderId}" handled=${doiRes.handled} success=${doiRes.success} reason="${doiRes.ignoredReason || ''}"`
-        );
+        appendWebhookLog(`DUTY COMMAND success=${doiRes.success}`);
         return;
       }
-    } catch (doiErr: unknown) {
-      const msg = doiErr instanceof Error ? doiErr.message : String(doiErr);
-      appendWebhookLog(`DUTY ERROR: ${msg}`);
-      console.error('[Webhook] Lỗi xử lý lệnh xếp ca:', doiErr);
+    } catch {
+      appendWebhookLog('DUTY ERROR');
+      console.error('[Webhook] Lỗi xử lý lệnh xếp ca');
     }
 
     // 2a. Kiểm tra lệnh đi tuần: tuantra <tên 1> [tên 2] (kể cả có @mention bot hoặc /tuantra)
     if (/(?:^|\s|\/)tuantra(?:\s*[+:]|\s+|$)/i.test(text)) {
-      appendWebhookLog(`PROCESSING PATROL COMMAND: "${text}" from senderId="${senderId}" in chatId="${chatId}"`);
       try {
         const patrolRes = await handlePatrolCommand({
           text,
@@ -204,11 +183,10 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
           senderId,
           messageId,
         });
-        appendWebhookLog(`PATROL RESULT: ${JSON.stringify(patrolRes)}`);
-      } catch (pErr: unknown) {
-        const msg = pErr instanceof Error ? pErr.message : String(pErr);
-        appendWebhookLog(`PATROL ERROR: ${msg}`);
-        console.error('[Webhook] Lỗi xử lý lệnh tuantra:', pErr);
+        appendWebhookLog(`PATROL RESULT success=${patrolRes.success}`);
+      } catch {
+        appendWebhookLog('PATROL ERROR');
+        console.error('[Webhook] Lỗi xử lý lệnh tuantra');
       }
       return;
     }
@@ -231,14 +209,10 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
       }
 
       if (matchedSchedules.length === 0) {
-        console.log(`[Webhook] Không tìm thấy lịch nào được gán cho chat_id ${chatId}`);
         return;
       }
 
-      console.log(
-        `[Webhook] Kích hoạt gửi lại ${matchedSchedules.length} lịch cho chat_id ${chatId}:`,
-        matchedSchedules.map((m) => m.scheduleKey)
-      );
+      console.log(`[Webhook] Kích hoạt gửi lại ${matchedSchedules.length} lịch`);
 
       // Gửi tuần tự từng schedule liên quan (Quy tắc #13)
       for (const item of matchedSchedules) {
@@ -247,17 +221,12 @@ webhookRouter.post('/webhook/zalo', async (req: Request, res: Response) => {
             recipientKey: item.recipientKey,
             isAutomated: false, // Do người dùng gọi -> gửi ngay, không chặn bởi idempotency
           });
-        } catch (err: unknown) {
-          const msg = err instanceof Error ? err.message : String(err);
-          console.error(
-            `[Webhook] Lỗi gửi schedule ${item.scheduleKey} cho chat ${chatId}:`,
-            msg
-          );
+        } catch {
+          console.error(`[Webhook] Lỗi gửi schedule ${item.scheduleKey}`);
         }
       }
     }
-  } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    console.error('[Webhook] Lỗi xử lý cập nhật tin nhắn Zalo:', msg);
+  } catch {
+    console.error('[Webhook] Lỗi xử lý cập nhật tin nhắn Zalo');
   }
 });

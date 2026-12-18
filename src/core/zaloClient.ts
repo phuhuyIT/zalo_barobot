@@ -62,10 +62,15 @@ export class ZaloClient {
   }
 
   private extractMessageId(data: Record<string, unknown>): string {
-    const result = data.result as Record<string, unknown> | undefined;
-    if (result?.message_id !== undefined) return String(result.message_id);
-    if (data.message_id !== undefined) return String(data.message_id);
-    return `msg_${Date.now()}`;
+    const result = data.result;
+    const id = result && typeof result === 'object' && 'message_id' in result
+      ? result.message_id
+      : data.message_id;
+    if (data.ok === true) {
+      if (typeof id === 'string' && id.trim()) return id.trim();
+      if (typeof id === 'number' && Number.isSafeInteger(id) && id > 0) return String(id);
+    }
+    throw new Error('Zalo không xác nhận gửi thành công với message_id hợp lệ.');
   }
 
   /**

@@ -567,7 +567,7 @@
               </label>
               <p class="text-sm text-zinc-400">
                 Mặc định: <span x-text="sc.defaultTab || 'theo tiểu đội'"></span>
-                <button type="button" class="quiet-link" style="margin-left: 8px;" @click="sc.sheetTab = sc.defaultTab">Dùng mặc định</button>
+                <button type="button" class="quiet-link" style="margin-left: 8px;" @click="sc.sheetTab = ''">Dùng mặc định</button>
               </p>
 
               <template x-if="sc.type === 'leave_roster' || sc.type === 'leave_roster_stats'">

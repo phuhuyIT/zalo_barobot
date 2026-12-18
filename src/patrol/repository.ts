@@ -698,9 +698,26 @@ function mapSummaryRow(row: PatrolSummaryRow): PatrolSummaryDailyStatus {
   };
 }
 
-/**
- * Lấy trạng thái gửi báo cáo tổng hợp cho Trung đội trưởng trong ngày.
- */
+/** Cho phép xử lý lại đúng tin nhắn chưa gửi được báo cáo. */
+export function releaseFailedPatrolMessage(
+  date: string,
+  siteKey: string,
+  senderId: string,
+  messageId: string,
+  database?: Database.Database
+): void {
+  const d = getPatrolDb(database);
+  d.transaction(() => {
+    d.prepare(`UPDATE patrol_daily_status SET message_id = NULL
+      WHERE date = ? AND site_key = ? AND sender_id = ? AND message_id = ?`)
+      .run(date, siteKey, senderId, messageId);
+    d.prepare(`UPDATE patrol_reporter_status SET message_id = NULL
+      WHERE date = ? AND site_key = ? AND reporter_user_id = ? AND message_id = ?`)
+      .run(date, siteKey, senderId, messageId);
+  })();
+}
+
+/** Lấy trạng thái gửi báo cáo tổng hợp cho Trung đội trưởng trong ngày. */
 export function getPatrolSummaryStatus(
   date: string,
   database?: Database.Database

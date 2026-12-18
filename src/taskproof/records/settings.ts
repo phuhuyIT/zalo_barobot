@@ -54,7 +54,9 @@ export const TASKPROOF_SETTING_DEFAULTS: TaskproofSettings = {
   admin_zca_uid: '',
   remind_exclude_uids: [],
   gemini_model: 'gemini-3.5-flash-lite',
-  taskproof_engine: 'hybrid',
+  get taskproof_engine(): 'hybrid' | 'sift' {
+    return process.env.TASKPROOF_ENGINE?.trim().toLowerCase() === 'sift' ? 'sift' : 'hybrid';
+  },
 };
 
 export function getTaskproofExcludeUids(database?: Database.Database): Set<string> {

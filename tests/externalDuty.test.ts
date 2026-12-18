@@ -558,6 +558,21 @@ describe('doi command, reminder, and send hold', () => {
     expect(sendSpy.mock.calls.some((call) => String(call[1]).includes('📢'))).toBe(false);
   });
 
+  it('respects later and disabled send times for incoming assignments', async () => {
+    const zalo = new ZaloClient('token');
+    vi.spyOn(zalo, 'sendMessage').mockResolvedValue({ messageId: 'm', raw: {} });
+    storeModule.saveRuntimeConfigOverride('main_duty', { auto_send_time: '21:15' }, mockDb);
+    storeModule.saveRuntimeConfigOverride('culi_duty', { enabled: false }, mockDb);
+    const result = await handleDoiCommand(
+      { text: 'a2 ca3 Vu\nculi ca4 Loc', chatId: 'leader_1', senderId: 'leader_1', messageId: 'late' },
+      { now: new Date(2026, 8, 1, 20, 15), database: mockDb, zaloClient: zalo,
+        rowsBySquad: { main: mainSheet, culi: culiSheet } }
+    );
+    expect(result.reply).toContain('Sẽ gửi lúc 21:15');
+    expect(result.reply).not.toContain('19:30');
+    expect(result.sentScheduleKeys).toEqual([]);
+  });
+
   it('does not send at 20:00 without Ca 3, then sends only the configured main group after the late report', async () => {
     vi.spyOn(sheetsClient, 'readSheetTab').mockImplementation(async (_id: string, tab: string) => {
       return tab === 'Tab_Culi' ? culiSheet : mainSheet;

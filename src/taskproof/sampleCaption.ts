@@ -11,7 +11,6 @@
 
 import crypto from 'crypto';
 import fs from 'fs';
-import fsp from 'fs/promises';
 import path from 'path';
 import Database from 'better-sqlite3';
 import { getDatabase } from '../store';
@@ -144,6 +143,7 @@ export function saveAwaitingSample(
   input: {
     adminChatId: string;
     link: string;
+    caption?: string;
     requiredCount: number | null;
     deadline: number;
     now?: number;
@@ -168,12 +168,13 @@ export function saveAwaitingSample(
        admin_chat_id, link, required_count, deadline,
        caption, image_path, photo_url, created_at, expires_at,
        required_actions, post_type, post_type_locked, engine
-     ) VALUES (?, ?, ?, ?, '', '', '', ?, ?, ?, ?, ?, ?)`
+     ) VALUES (?, ?, ?, ?, ?, '', '', ?, ?, ?, ?, ?, ?)`
   ).run(
     input.adminChatId,
     input.link,
     input.requiredCount,
     input.deadline > 0 ? input.deadline : 0,
+    input.caption || '',
     now,
     expiresAt,
     actions,
@@ -186,7 +187,7 @@ export function saveAwaitingSample(
     link: input.link,
     requiredCount: input.requiredCount,
     deadline: input.deadline > 0 ? input.deadline : 0,
-    caption: '',
+    caption: input.caption || '',
     imagePath: '',
     photoUrl: '',
     createdAt: now,
@@ -326,42 +327,48 @@ export function resolveAdminMember(
   return { userId, displayName: (hit.display_name || '').trim() || userId };
 }
 
-/**
- * Lưu ảnh mẫu làm file đối chiếu của task. Xóa pending dù có tính
- * cho admin hay không, để ảnh không dính sang task sau.
- * Trả câu gửi kèm tin xác nhận cho admin.
- */
+export class SampleStorageError extends Error {}
+
+/** Lưu mẫu trước khi giao dịch tạo task kết thúc. */
+export function storeTaskSample(
+  db: Database.Database,
+  adminChatId: string,
+  taskId: string,
+  link: string,
+  now: number
+) {
+  const pending = getOpenSample(adminChatId, now, db);
+  if (!pending?.imagePath || pending.link !== link) {
+    throw new SampleStorageError('Thiếu ảnh mẫu hoặc ảnh đã hết hạn. Gõ /task lại.');
+  }
+  try {
+    const image = fs.readFileSync(pending.imagePath);
+    if (!sniffImageKind(image)) throw new SampleStorageError('Ảnh mẫu không hợp lệ.');
+    const dir = path.join(getProofDir(), taskId);
+    fs.mkdirSync(dir, { recursive: true });
+    const storedPath = path.join(dir, 'sample.jpg');
+    fs.writeFileSync(storedPath, image);
+    db.prepare('UPDATE tasks SET sample_stored_path = ? WHERE id = ?').run(storedPath, taskId);
+    return { pending, image, storedPath };
+  } catch (error) {
+    throw new SampleStorageError('Không lưu được ảnh mẫu. Vui lòng gửi lại ảnh.', { cause: error });
+  }
+}
+
 export async function recordAdminSampleProof(
   input: {
     adminChatId: string;
     taskId: string;
     zcaGroupId: string;
+    sample: ReturnType<typeof storeTaskSample>;
     now?: number;
   },
   database?: Database.Database
 ): Promise<string> {
   const db = dbOf(database);
   const now = input.now ?? Date.now();
-  const pending = getOpenSample(input.adminChatId, now, db);
-  if (!pending || !pending.imagePath) return '';
+  const { pending, image, storedPath } = input.sample;
   const pendingCreatedAt = pending.createdAt;
-  let image: Buffer;
-  try {
-    image = await fsp.readFile(pending.imagePath);
-  } catch {
-    clearSamplePending(input.adminChatId, db, pendingCreatedAt);
-    return 'Không đọc được file ảnh mẫu nên chưa lưu mẫu đối chiếu.';
-  }
-  if (!sniffImageKind(image)) {
-    clearSamplePending(input.adminChatId, db, pendingCreatedAt);
-    return 'Ảnh mẫu không phải JPEG, PNG hoặc WebP nên chưa lưu mẫu đối chiếu.';
-  }
-
-  const dir = path.join(getProofDir(), input.taskId);
-  await fsp.mkdir(dir, { recursive: true });
-  const storedPath = path.join(dir, 'sample.jpg');
-  await fsp.writeFile(storedPath, image);
-  db.prepare(`UPDATE tasks SET sample_stored_path = ? WHERE id = ?`).run(storedPath, input.taskId);
   const taskMeta = db
     .prepare(`SELECT post_type_locked, engine FROM tasks WHERE id = ?`)
     .get(input.taskId) as { post_type_locked: number; engine: string } | undefined;

@@ -15,6 +15,15 @@ import {
   resolveGroupChoice,
 } from '../../src/taskproof/groupPick';
 import { createTaskproofInternalRouter } from '../../src/taskproof/http/internal';
+import { saveAwaitingSample, writeAcceptedSample } from '../../src/taskproof/sampleCaption';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const SAMPLE_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64'
+);
 
 function openDb(): Database.Database {
   const db = new Database(':memory:');
@@ -38,13 +47,23 @@ const FIELDS = {
 
 describe('task-proof 1-1 group picker', () => {
   let db: Database.Database;
+  let proofDir: string;
+
+  function prepareSample() {
+    saveAwaitingSample({ adminChatId: 'admin_dm', link: FIELDS.link, requiredCount: 2, deadline: 0 });
+    writeAcceptedSample('admin_dm', SAMPLE_PNG, FIELDS.caption, 'https://example.com/image');
+  }
 
   beforeEach(() => {
+    proofDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pick-'));
+    vi.stubEnv('PROOF_DIR', proofDir);
     db = openDb();
     setDatabase(db);
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
+    fs.rmSync(proofDir, { recursive: true, force: true });
     setDatabase(null);
     db.close();
   });
@@ -70,7 +89,18 @@ describe('task-proof 1-1 group picker', () => {
     expect(resolveGroupChoice('9', GROUPS)).toBeNull();
   });
 
+  it('rolls back task creation if the reference is missing', async () => {
+    const pick = createGroupPick({ adminChatId: 'admin_dm', fields: FIELDS, groups: GROUPS }, db);
+    const sendMessage = vi.fn();
+    const result = await completePickByIndex(pick.token, 1, { sendMessage });
+    expect(result.ok).toBe(false);
+    expect(db.prepare('SELECT id FROM tasks').all()).toEqual([]);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(getOpenGroupPickForAdmin('admin_dm')?.token).toBe(pick.token);
+  });
+
   it('posts the share link into the chosen group', async () => {
+    prepareSample();
     const sendMessage = vi.fn().mockResolvedValue({});
     const created = await placeTaskInGroup(FIELDS, GROUPS[0], 'admin_dm', {
       sendMessage,
@@ -96,6 +126,7 @@ describe('task-proof 1-1 group picker', () => {
   });
 
   it('GET pick URL previews without consuming; POST creates the task', async () => {
+    prepareSample();
     db.prepare(
       `INSERT INTO group_id_map (official_chat_id, zca_group_id, display_name, linked_at)
        VALUES ('g_a', 'z_a', 'Nhóm A', 1)`

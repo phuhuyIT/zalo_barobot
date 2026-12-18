@@ -24,7 +24,8 @@ export function getOfficialBotPort(): number {
 }
 
 export function getInternalApiKey(): string {
-  return (process.env.INTERNAL_API_KEY || '').trim();
+  const key = (process.env.INTERNAL_API_KEY || '').trim();
+  return ['your_internal_cron_secret_key', 'khoa_bi_mat_cho_railway_cron'].includes(key) ? '' : key;
 }
 
 export function getPublicBaseUrl(): string {
